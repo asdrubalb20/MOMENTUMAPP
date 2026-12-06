@@ -15,30 +15,27 @@ export default function Registro() {
     e.preventDefault(); setErr('');
     if (f.name.trim().length < 3) return setErr('Ingresa tu nombre completo.');
     if (f.pass.length < 6) return setErr('La contraseña debe tener al menos 6 caracteres.');
-    if (f.role === 'fisio' && f.code !== process.env.NEXT_PUBLIC_FISIO_CODE) return setErr('Código de fisioterapeuta incorrecto.');
-    if (f.role === 'admin' && f.code !== process.env.NEXT_PUBLIC_ADMIN_CODE) return setErr('Código de administrador incorrecto.');
+    const equipo = f.role === 'equipo';
     setLoading(true);
+    if (equipo) {
+      const { data: ok, error: cErr } = await supabase.rpc('check_staff_invite', { p_code: f.code });
+      if (cErr || !ok) { setErr(cErr ? 'No pudimos validar el código. Revisa tu conexión.' : 'Código inválido, vencido o ya usado. Pide uno nuevo a la clínica.'); setLoading(false); return; }
+    }
     const { data, error } = await supabase.auth.signUp({
       email: f.email, password: f.pass,
-      options: { data: { name: f.name, role: f.role, cedula: f.cedula, dob: f.dob || null, phone: f.phone } }
+      options: { data: { name: f.name, ...(equipo ? { invite_code: f.code.trim() } : {}), cedula: f.cedula, dob: f.dob || null, phone: f.phone } }
     });
     if (error) { setErr(error.message); setLoading(false); return; }
-    // crear el perfil (no dependemos del trigger de Supabase, que puede no existir)
-    if (data.user) {
-      await supabase.from('profiles').upsert({
-        id: data.user.id, role: f.role, name: f.name,
-        cedula: f.cedula, dob: f.dob || null, phone: f.phone
-      });
-    }
+    // el perfil y el rol los crea la base de datos (handle_new_user), no el navegador
     // si es paciente, crear su ficha SIN fisio (el fisio lo reclamará luego)
-    if (f.role === 'paciente' && data.user) {
+    if (!equipo && data.user) {
       await supabase.from('patients').insert({
         user_id: data.user.id, fisio_id: null, name: f.name,
         age: f.dob ? Math.floor((Date.now()-new Date(f.dob))/31557600000) : null,
         phone: f.phone, email: f.email
       });
     }
-    router.push(f.role === 'admin' ? '/admin' : f.role === 'fisio' ? '/fisio' : '/paciente');
+    router.push(equipo ? '/fisio' : '/paciente');
   }
 
   return (
@@ -47,11 +44,9 @@ export default function Registro() {
       <form onSubmit={doRegister} style={{display:'flex',flexDirection:'column',gap:12}}>
         <select value={f.role} onChange={set('role')}>
           <option value="paciente">Soy paciente</option>
-          <option value="fisio">Soy fisioterapeuta</option>
-          <option value="admin">Soy administrador</option>
+          <option value="equipo">Soy parte del equipo de la clínica</option>
         </select>
-        {f.role==='fisio' && <input placeholder="Código de fisioterapeuta" value={f.code} onChange={set('code')} />}
-        {f.role==='admin' && <input placeholder="Código de administrador" value={f.code} onChange={set('code')} />}
+        {f.role==='equipo' && <input placeholder="Código de invitación" value={f.code} onChange={set('code')} autoCapitalize="characters" required />}
         <input placeholder="Nombre y apellido" value={f.name} onChange={set('name')} maxLength={80} required />
         <input placeholder="Cédula" value={f.cedula} onChange={set('cedula')} maxLength={15} />
         <input type="date" value={f.dob} onChange={set('dob')} />

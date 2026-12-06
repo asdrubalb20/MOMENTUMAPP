@@ -1,5 +1,5 @@
 'use client';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 // Textarea con dictado por voz integrado (Web Speech API del navegador).
 // value / onChange controlan el texto; el botón 🎤 agrega lo dictado.
@@ -7,6 +7,7 @@ export default function VoiceInput({ value, onChange, placeholder, rows = 3 }) {
   const [recording, setRecording] = useState(false);
   const [unsupported, setUnsupported] = useState(false);
   const recRef = useRef(null);
+  useEffect(() => () => { if (recRef.current) { recRef.current.onresult = null; recRef.current.abort?.(); } }, []);
 
   function toggle() {
     const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);

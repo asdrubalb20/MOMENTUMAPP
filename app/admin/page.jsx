@@ -4,6 +4,8 @@ import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import Toast from '@/components/Toast';
 import Notifications from '@/components/Notifications';
+import { hoy } from '@/lib/fecha';
+import { usuarioActual } from '@/lib/sesion';
 
 export default function Admin() {
   const [user, setUser] = useState(null);
@@ -12,6 +14,7 @@ export default function Admin() {
   const [patients, setPatients] = useState([]);
   const [appts, setAppts] = useState([]);
   const [metrics, setMetrics] = useState({ fisios: 0, patients: 0, appts: 0, logs: 0 });
+  const [invite, setInvite] = useState('');
   const [toast, setToast] = useState('');
   const router = useRouter();
   const showToast = m => { setToast(m); setTimeout(() => setToast(''), 2800); };
@@ -19,7 +22,7 @@ export default function Admin() {
   useEffect(() => { init(); }, []);
 
   async function init() {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await usuarioActual();
     if (!user) return router.push('/');
     setUser(user);
     const { data: prof } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
@@ -30,7 +33,7 @@ export default function Admin() {
     setFisios(fs || []);
     const { data: pts } = await supabase.from('patients').select('*').order('created_at');
     setPatients(pts || []);
-    const today = new Date().toISOString().split('T')[0];
+    const today = hoy();
     const { data: ap } = await supabase.from('appointments').select('*').gte('date', today).order('date').order('time');
     setAppts(ap || []);
     const { count } = await supabase.from('completion_logs').select('id', { count: 'exact', head: true });
@@ -41,9 +44,16 @@ export default function Admin() {
 
   async function reassign(pt, fisioId) {
     if (!fisioId || fisioId === pt.fisio_id) return;
-    await supabase.from('patients').update({ fisio_id: fisioId }).eq('id', pt.id);
+    const { error } = await supabase.from('patients').update({ fisio_id: fisioId }).eq('id', pt.id);
+    if (error) return showToast('⚠️ No se guardó. Revisa tu conexión.');
     setPatients(ps => ps.map(p => p.id === pt.id ? { ...p, fisio_id: fisioId } : p));
     showToast(`✓ ${pt.name} reasignado a ${fisioName(fisioId)}`);
+  }
+
+  async function createInvite() {
+    const { data, error } = await supabase.rpc('create_staff_invite', { p_role: 'fisio' });
+    if (error) return showToast('⚠️ No se pudo crear la invitación');
+    setInvite(data);
   }
 
   if (!user || !profile) return <p style={{ padding: 40 }}>Cargando…</p>;
@@ -67,6 +77,7 @@ export default function Admin() {
       <div className="card" style={{ marginBottom: 18 }}>
         <strong>{profile.name}</strong> <span style={{ fontSize: '.65rem', color: 'var(--ok)', letterSpacing: '.1em' }}>ADMIN</span>
         <p style={{ fontSize: '.75rem', color: 'var(--grey)' }}>{user.email} · Panel de administración de la clínica</p>
+        <a href="/fisio" style={{ display: 'inline-block', marginTop: 10, fontSize: '.85rem', color: 'var(--white)' }}>‹ Ir a mis pacientes</a>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12, marginBottom: 24 }}>
@@ -79,6 +90,12 @@ export default function Admin() {
       </div>
 
       <h2 style={{ marginBottom: 12 }}>Fisioterapeutas</h2>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <p style={{ fontSize: '.82rem', color: 'var(--grey)', marginBottom: 10 }}>Para sumar a un fisio, crea un código y envíaselo. Sirve una sola vez y vence en 7 días.</p>
+        {invite
+          ? <p style={{ fontSize: '1.1rem', fontWeight: 700, letterSpacing: '.08em', userSelect: 'all' }}>{invite}</p>
+          : <button className="btn" onClick={createInvite}>Crear código de invitación</button>}
+      </div>
       {fisios.map(f => (
         <div key={f.id} className="card" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong>{f.name}</strong>
@@ -97,6 +114,7 @@ export default function Admin() {
             <p style={{ fontSize: '.75rem', color: 'var(--grey)' }}>{p.diagnosis} · fisio: {fisioName(p.fisio_id)}</p>
           </div>
           <select value={p.fisio_id || ''} onChange={e => reassign(p, e.target.value)} style={{ maxWidth: 200 }}>
+            <option value="" disabled>Asignar fisio…</option>
             {fisios.map(f => <option key={f.id} value={f.id}>Reasignar a: {f.name}</option>)}
           </select>
         </div>

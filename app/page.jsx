@@ -14,15 +14,10 @@ export default function Login() {
   async function doLogin(e) {
     e.preventDefault(); setErr(''); setLoading(true);
     const { data, error } = await supabase.auth.signInWithPassword({ email, password: pass });
-    if (error) { setErr('Correo o contraseña incorrectos.'); setLoading(false); return; }
-    let { data: profile } = await supabase.from('profiles').select('role').eq('id', data.user.id).maybeSingle();
-    if (!profile) {
-      const m = data.user.user_metadata || {};
-      await supabase.from('profiles').insert({ id: data.user.id, role: m.role || 'paciente',
-        name: m.name || 'Usuario', cedula: m.cedula, phone: m.phone, dob: m.dob || null });
-      profile = { role: m.role || 'paciente' };
-    }
-    router.push(profile.role === 'admin' ? '/admin' : profile.role === 'fisio' ? '/fisio' : '/paciente');
+    if (error) { setErr(error.name === 'AuthRetryableFetchError' ? 'Sin conexión. Intenta de nuevo.' : 'Correo o contraseña incorrectos.'); setLoading(false); return; }
+    const { data: profile } = await supabase.from('profiles').select('role').eq('id', data.user.id).maybeSingle();
+    if (!profile) { setErr('No pudimos cargar tu cuenta. Revisa tu conexión e intenta de nuevo.'); setLoading(false); return; }
+    router.push(['fisio', 'admin'].includes(profile.role) ? '/fisio' : '/paciente');
   }
 
   return (

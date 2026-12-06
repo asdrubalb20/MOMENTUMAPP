@@ -6,8 +6,9 @@ import { exercises, weekPrograms } from '@/lib/data';
 import Toast from '@/components/Toast';
 import Notifications from '@/components/Notifications';
 import Timer from '@/components/Timer';
-
-const today = () => new Date().toISOString().split('T')[0];
+import PainPicker from '@/components/PainPicker';
+import { hoy as today } from '@/lib/fecha';
+import { usuarioActual } from '@/lib/sesion';
 
 // detecta dosis por tiempo (ej. "3 × 45 seg", "2 × 2 min") → { rounds, seconds }
 function parseTimer(sets) {
@@ -30,7 +31,9 @@ export default function Paciente() {
   const [assigned, setAssigned] = useState(null);
   const [logs, setLogs] = useState([]);
   const [openEx, setOpenEx] = useState(null);
-  const [pain, setPain] = useState(0);
+  const [pain, setPain] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [loadErr, setLoadErr] = useState(false);
   const [note, setNote] = useState('');
   const [anam, setAnam] = useState(null);
   const [tab, setTab] = useState('ejercicios');
@@ -40,14 +43,17 @@ export default function Paciente() {
   const [openWeek, setOpenWeek] = useState(0);
   const [sessionCount, setSessionCount] = useState(0);
   const router = useRouter();
-  const showToast = m => { setToast(m); setTimeout(() => setToast(''), 2800); };
+  const showToast = m => { setToast(m); setTimeout(() => setToast(''), m.startsWith('⚠️') ? 6000 : 2800); };
+  const NO_GUARDO = '⚠️ No se guardó. Revisa tu conexión e intenta de nuevo.';
 
   useEffect(() => { init(); }, []);
 
   async function init() {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await usuarioActual();
     if (!user) return router.push('/');
-    let { data: p } = await supabase.from('patients').select('*').eq('user_id', user.id).maybeSingle();
+    let { data: p, error: pErr } = await supabase.from('patients').select('*').eq('user_id', user.id).maybeSingle();
+    setLoadErr(!!pErr);
+    if (pErr) return;
     if (!p) {
       // auto-crear ficha SIN fisio (un fisioterapeuta la reclamará después)
       const { data: prof } = await supabase.from('profiles').select('name,phone,dob').eq('id', user.id).maybeSingle();
@@ -58,7 +64,7 @@ export default function Paciente() {
       }).select().single();
       p = created;
     }
-    if (!p) return;
+    if (!p) return setLoadErr(true);
     setPt(p);
     const { data: a } = await supabase.from('assignments').select('*').eq('patient_id', p.id).maybeSingle();
     setAssigned(a);
@@ -78,12 +84,14 @@ export default function Paciente() {
 
   async function toggleWorkout(w, wo) {
     if (workoutDone(w, wo)) {
-      await supabase.from('week_logs').delete()
+      const { error } = await supabase.from('week_logs').delete()
         .eq('patient_id', pt.id).eq('program_id', weekProg.program_id).eq('week', w).eq('workout_idx', wo);
+      if (error) return showToast(NO_GUARDO);
     } else {
-      await supabase.from('week_logs').insert({
+      const { error } = await supabase.from('week_logs').insert({
         patient_id: pt.id, program_id: weekProg.program_id, week: w, workout_idx: wo, date: today()
       });
+      if (error) return showToast(NO_GUARDO);
       if (weekProg?.assigned_by) await supabase.from('notifications').insert({
         user_id: weekProg.assigned_by, title: '📆 Entrenamiento completado',
         sub: `${pt.name} completó un entrenamiento de "${weekPrograms[weekProg.program_id]?.name}"`, kind: 'completion'
@@ -94,20 +102,25 @@ export default function Paciente() {
   }
 
   async function markDone(ex) {
-    await supabase.from('completion_logs').insert({
-      patient_id: pt.id, ex_id: ex.id, section_id: ex.sectionId,
+    if (busy) return;
+    setBusy(true);
+    const { error } = await supabase.from('completion_logs').insert({
+      patient_id: pt.id, ex_id: String(ex.id), section_id: ex.sectionId,
       date: today(), pain, note, feeling: ''
     });
+    setBusy(false);
+    if (error) return showToast(NO_GUARDO);
     if (assigned?.assigned_by) await supabase.from('notifications').insert({
       user_id: assigned.assigned_by, title: '💪 Ejercicio completado',
-      sub: `${pt.name} completó: ${ex.name}${pain>0?` · Dolor ${pain}/10`:''}`, kind: 'completion'
+      sub: `${pt.name} completó: ${ex.name}${pain!=null?` · Dolor ${pain}/10`:''}`, kind: 'completion'
     });
-    setOpenEx(null); setPain(0); setNote('');
+    setOpenEx(null); setPain(null); setNote('');
     init();
   }
 
   async function saveAnam() {
-    await supabase.from('patients').update({ anamnesis: anam }).eq('id', pt.id);
+    const { error } = await supabase.from('patients').update({ anamnesis: anam }).eq('id', pt.id);
+    if (error) return showToast(NO_GUARDO);
     if (assigned?.assigned_by) await supabase.from('notifications').insert({ user_id: assigned.assigned_by,
       title: '📋 Anamnesis completada', sub: `${pt.name} completó su anamnesis`, kind: 'general' });
     setPt({ ...pt, anamnesis: anam }); setAnam(null);
@@ -125,11 +138,17 @@ export default function Paciente() {
     ['activity','¿Qué actividad física o trabajo realizas?'],
   ];
 
-  const doneToday = ex => logs.some(l => l.ex_id===ex.id && l.section_id===ex.sectionId && l.date===today());
+  const doneToday = ex => logs.some(l => String(l.ex_id)===String(ex.id) && l.section_id===ex.sectionId && l.date===today());
   const exs = assigned?.exercises || [];
   const doneCount = exs.filter(doneToday).length;
 
-  if (!pt) return <p style={{padding:40}}>Cargando… (si no avanza, tu fisioterapeuta aún no creó tu ficha)</p>;
+  if (!pt && loadErr) return (
+    <div style={{padding:40}}>
+      <p style={{marginBottom:12}}>No pudimos cargar tu información. Revisa tu conexión.</p>
+      <button className="btn" onClick={init}>Reintentar</button>
+    </div>
+  );
+  if (!pt) return <p style={{padding:40}}>Cargando…</p>;
 
   return (
     <main style={{maxWidth:600,margin:'0 auto',padding:'32px 20px'}}>
@@ -277,7 +296,7 @@ export default function Paciente() {
               </div>
               {done ? <span style={{color:'var(--ok)'}}>✓ Hoy</span> :
                 <button className="btn" style={{padding:'8px 14px',fontSize:'.75rem'}}
-                  onClick={()=>setOpenEx({...full,sectionId:ex.sectionId})}>Marcar</button>}
+                  onClick={()=>{setPain(null);setNote('');setOpenEx({...full,sectionId:ex.sectionId});}}>Marcar</button>}
             </div>
             {openEx?.id===ex.id && openEx?.sectionId===ex.sectionId && (
               <div style={{marginTop:14,paddingTop:14,borderTop:'1px solid var(--border)'}}>
@@ -285,11 +304,11 @@ export default function Paciente() {
                   {(full.steps||[]).map((s,j)=><li key={j} style={{marginBottom:4}}>{s}</li>)}
                 </ol>
                 {(() => { const t = parseTimer(full.sets); return t ? <Timer seconds={t.seconds} rounds={t.rounds} /> : null; })()}
-                <label style={{fontSize:'.75rem',color:'var(--grey)'}}>Dolor durante el ejercicio: <strong style={{color:'var(--white)'}}>{pain}</strong>/10</label>
-                <input type="range" min="0" max="10" value={pain} onChange={e=>setPain(+e.target.value)} style={{padding:0,margin:'8px 0'}} />
+                <label style={{fontSize:'.75rem',color:'var(--grey)'}}>Dolor durante el ejercicio: <strong style={{color:'var(--white)'}}>{pain==null?'toca un número':`${pain}/10`}</strong></label>
+                <PainPicker value={pain} onChange={setPain} />
                 <input placeholder="Nota (opcional)" value={note} onChange={e=>setNote(e.target.value)} maxLength={200} style={{marginBottom:10}} />
                 <div style={{display:'flex',gap:8}}>
-                  <button className="btn" onClick={()=>markDone(openEx)}>✓ Confirmar</button>
+                  <button className="btn" disabled={busy} onClick={()=>markDone(openEx)}>✓ Confirmar</button>
                   <button className="btn-ol" onClick={()=>setOpenEx(null)}>Cancelar</button>
                 </div>
               </div>

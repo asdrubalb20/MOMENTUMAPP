@@ -6,6 +6,9 @@ import { sections, exercises, weekPrograms } from '@/lib/data';
 import Toast from '@/components/Toast';
 import Notifications from '@/components/Notifications';
 import VoiceInput from '@/components/VoiceInput';
+import PainPicker from '@/components/PainPicker';
+import { hoy, diaLocal, fechaCorta, TZ } from '@/lib/fecha';
+import { usuarioActual } from '@/lib/sesion';
 
 // Anamnesis (la completa el paciente) — mismas claves que app/paciente
 const AN_FIELDS = [
@@ -49,6 +52,21 @@ const DX_FIELDS = [
 ];
 // Mapa ROM -> porcentaje para el gráfico del informe
 const ROM_PCT = { 'Completo':100, 'Leve limitación (~75%)':75, 'Moderada (~50%)':50, 'Severa (~25%)':25, 'Mínima (<25%)':10 };
+
+// Evaluación en texto: la usan el informe y el historial
+function evalLines(evalData, dxData) {
+  const lines = [];
+  EVAL_SECTIONS.forEach(sec => sec.fields.forEach(f => {
+    const v = evalData[f.k];
+    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) return;
+    lines.push(`${f.label}: ${Array.isArray(v) ? v.join(', ') : v}${f.type === 'range' ? '/10' : ''}`);
+  }));
+  const sts = evalData.special_tests || [];
+  if (sts.length) lines.push('Pruebas especiales: ' + sts.map(t => `${t.name}: ${t.result || 'sin resultado'}`).join('; '));
+  if (evalData.notes) lines.push(`Notas: ${evalData.notes}`);
+  DX_FIELDS.forEach(([k, l]) => { if (dxData[k]) lines.push(`${l}: ${dxData[k]}`); });
+  return lines;
+}
 
 // Barra de métrica para el informe (fondo claro, se ve bien en PDF)
 function StatBar({ label, display, pct, color }) {
@@ -133,20 +151,59 @@ export default function Fisio() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef(null);
   const router = useRouter();
-  const showToast = m => { setToast(m); setTimeout(() => setToast(''), 2800); };
+  const [loadErr, setLoadErr] = useState(false);
+  const [ficha, setFicha] = useState('ok'); // cargando | ok | error
+  const [history, setHistory] = useState([]);
+  const [team, setTeam] = useState({});
+  const [leaving, setLeaving] = useState(null);
+  const [parsedVoice, setParsedVoice] = useState('');
+  const savedRef = useRef({ ev: '', ex: '' });
+  const selRef = useRef(null); // id de la ficha abierta: descarta respuestas que llegan tarde
+  const openSeq = useRef(0);
+  const toastTimer = useRef(null);
+  const showToast = (m, ms = 2800) => { clearTimeout(toastTimer.current); setToast(m); toastTimer.current = setTimeout(() => setToast(''), ms); };
+  const failed = (error, what) => {
+    if (!error) return false;
+    showToast(`⚠️ NO se guardó ${what}. Revisa tu conexión e intenta de nuevo.`, 7000);
+    return true;
+  };
+
+  // trabajo sin guardar en la ficha abierta
+  const exKey = (a, f) => JSON.stringify([a, f]);
+  const pending = !selPt || ficha !== 'ok' ? [] : [
+    JSON.stringify([evalData, dxData]) !== savedRef.current.ev && 'la evaluación',
+    voiceText.trim() && voiceText !== parsedVoice && 'el dictado',
+    (newSession?.title || newSession?.notes || newSession?.progress) && 'la sesión',
+    exKey(assigned, freq) !== savedRef.current.ex && 'los ejercicios',
+  ].filter(Boolean);
+  const hasPending = pending.length > 0;
+  useEffect(() => {
+    if (!hasPending) return;
+    const h = e => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [hasPending]);
+  const guard = go => { if (hasPending) setLeaving({ go }); else go(); };
+
+  const evalRef = useRef({}); evalRef.current = evalData;
 
   useEffect(() => { init(); }, []);
 
   async function init() {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await usuarioActual();
     if (!user) return router.push('/');
     setUser(user);
     const { data: prof } = await supabase.from('profiles').select('*').eq('id', user.id).single();
+    if (prof && !['fisio','admin'].includes(prof.role)) return router.push('/paciente');
     setProfile(prof);
-    const today = new Date().toISOString().split('T')[0];
+    const today = hoy();
     // clínica compartida: todos los fisios ven a TODOS los pacientes
-    const { data } = await supabase.from('patients').select('*').order('created_at');
+    const { data, error: ptErr } = await supabase.from('patients').select('*').order('created_at');
+    setLoadErr(!!ptErr);
+    if (ptErr) return;
     setPatients(data || []);
+    const { data: tm } = await supabase.rpc('list_fisios');
+    setTeam(Object.fromEntries((tm || []).map(t => [t.id, t.name])));
     // asistencias que YO marqué hoy
     const { data: att } = await supabase.from('attendance').select('patient_id').eq('fisio_id', user.id).eq('date', today);
     const ids = (att || []).map(a => a.patient_id);
@@ -164,13 +221,15 @@ export default function Fisio() {
   }
 
   async function toggleAttendance(pt) {
-    const today = new Date().toISOString().split('T')[0];
+    const today = hoy();
     if (attToday.includes(pt.id)) {
-      await supabase.from('attendance').delete().eq('patient_id', pt.id).eq('fisio_id', user.id).eq('date', today);
+      const { error } = await supabase.from('attendance').delete().eq('patient_id', pt.id).eq('fisio_id', user.id).eq('date', today);
+      if (failed(error, 'el cambio')) return;
       setAttToday(a => a.filter(id => id !== pt.id));
       setMetrics(m => ({ ...m, today: m.today - 1 }));
     } else {
-      await supabase.from('attendance').insert({ patient_id: pt.id, fisio_id: user.id, date: today });
+      const { error } = await supabase.from('attendance').insert({ patient_id: pt.id, fisio_id: user.id, date: today });
+      if (failed(error, 'la asistencia')) return;
       setAttToday(a => [...a, pt.id]);
       setMetrics(m => ({ ...m, today: m.today + 1 }));
       showToast(`✓ Atendiste a ${pt.name} hoy`);
@@ -203,7 +262,9 @@ export default function Fisio() {
   async function parseVoice() {
     if (!voiceText.trim()) return showToast('Dicta o escribe el reporte primero');
     setParsing(true);
+    const pid = selPt.id, seq = openSeq.current;
     const { data, error } = await supabase.functions.invoke('parse-report', { body: { transcript: voiceText } });
+    if (seq !== openSeq.current || selRef.current !== pid) return;
     setParsing(false);
     if (error) {
       let m = error.message;
@@ -213,10 +274,11 @@ export default function Fisio() {
     if (data?.error) return showToast('Error: ' + data.error);
     const f = (data && data.fields) || {};
     const dxKeys = ['diagnosis', 'prognosis', 'goals', 'plan'];
-    const nextEval = { ...evalData }, nextDx = { ...dxData };
+    const addEval = {}, addDx = {};
     let n = 0;
-    for (const [k, v] of Object.entries(f)) { if (dxKeys.includes(k)) nextDx[k] = v; else nextEval[k] = v; n++; }
-    setEvalData(nextEval); setDxData(nextDx);
+    for (const [k, v] of Object.entries(f)) { if (dxKeys.includes(k)) addDx[k] = v; else addEval[k] = v; n++; }
+    setEvalData(d => ({ ...d, ...addEval })); setDxData(d => ({ ...d, ...addDx }));
+    if (n) setParsedVoice(voiceText);
     showToast(n ? `✓ IA rellenó ${n} campo(s) — revísalos y guarda` : 'La IA no encontró campos');
   }
 
@@ -252,8 +314,9 @@ export default function Fisio() {
     if (newEx.doseType === 'timer' && !(Number(newEx.seconds) > 0)) return showToast('Indica los segundos del temporizador');
     if (newEx.doseType === 'reps' && !(Number(newEx.reps) > 0)) return showToast('Indica las repeticiones');
     const { doseType, series, reps, seconds, stepsTxt, ...rest } = newEx;
-    await supabase.from('custom_exercises').insert({ ...rest, sets: buildDose(newEx), fisio_id: user.id,
+    const { error } = await supabase.from('custom_exercises').insert({ ...rest, sets: buildDose(newEx), fisio_id: user.id,
       steps: (stepsTxt||'').split('\n').filter(Boolean) });
+    if (failed(error, 'el ejercicio')) return;
     setNewEx(null); showToast('✓ Ejercicio guardado'); init();
   }
 
@@ -266,9 +329,10 @@ export default function Fisio() {
     if (error) { setUploadingAvatar(false); return showToast('Error subiendo la foto: ' + error.message); }
     const { data: pub } = supabase.storage.from('avatars').getPublicUrl(path);
     const url = pub.publicUrl + '?v=' + Date.now();
-    await supabase.from('profiles').update({ avatar_url: url }).eq('id', user.id);
-    setProfile(p => ({ ...p, avatar_url: url }));
+    const { error: pErr } = await supabase.from('profiles').update({ avatar_url: url }).eq('id', user.id);
     setUploadingAvatar(false);
+    if (failed(pErr, 'la foto')) return;
+    setProfile(p => ({ ...p, avatar_url: url }));
     showToast('✓ Foto actualizada');
   }
 
@@ -281,25 +345,41 @@ export default function Fisio() {
     setDayInfo(m => ({ ...m, [ev.patient.id]: { done: count || 0, planned: p?.plan_sessions || null, diagnosis: p?.diagnosis || '' } }));
   }
 
+  // deja la ficha en blanco: nada de un paciente puede pasar al siguiente
+  function resetFicha() {
+    openSeq.current++;
+    if (recRef.current) { recRef.current.onresult = null; recRef.current.abort?.(); recRef.current = null; }
+    setRecording(false); setVoiceText(''); setParsedVoice(''); setParsing(false);
+    setReport(null); setReportVer('patient'); setGenReport(false); setSuggesting(false);
+    setEvalData({}); setDxData({}); setHistory([]); setSessions([]); setNewSession(null);
+    setAssigned([]); setFreq('3x/semana'); setWeekAssign(null); setSelProgram(''); setConfirmClear(false);
+  }
+
+  function closePatient() { selRef.current = null; resetFicha(); setSelPt(null); }
+
   async function openPatient(pt) {
-    setSelPt(pt); setConfirmClear(false);
-    const { data } = await supabase.from('assignments').select('*').eq('patient_id', pt.id).maybeSingle();
-    setAssigned(data?.exercises || []);
-    setFreq(data?.frequency || '3x/semana');
-    const { data: wa } = await supabase.from('week_assignments').select('*').eq('patient_id', pt.id).maybeSingle();
-    setWeekAssign(wa || null);
-    setSelProgram(wa?.program_id || '');
-    const { data: ev } = await supabase.from('evaluations').select('*').eq('patient_id', pt.id).maybeSingle();
-    setEvalData(ev?.eval_data || {});
-    setDxData(ev?.diagnosis || {});
-    setNewSession(null);
-    const { data: ss } = await supabase.from('sessions').select('*').eq('patient_id', pt.id).order('date', { ascending: false });
-    setSessions(ss || []);
+    resetFicha();
+    const seq = openSeq.current;
+    selRef.current = pt.id; setSelPt(pt); setFicha('cargando');
+    const of = t => supabase.from(t).select('*').eq('patient_id', pt.id);
+    const [p, as, wa, ev, ss, hs] = await Promise.all([
+      supabase.from('patients').select('*').eq('id', pt.id).maybeSingle(),
+      of('assignments').maybeSingle(), of('week_assignments').maybeSingle(), of('evaluations').maybeSingle(),
+      of('sessions').order('date', { ascending: false }), of('evaluation_history').order('recorded_at', { ascending: false }),
+    ]);
+    if (seq !== openSeq.current) return; // ya se abrió otra ficha
+    if ([p, as, wa, ev, ss].some(r => r.error)) return setFicha('error');
+    if (p.data) setSelPt(p.data);
+    const ex = as.data?.exercises || [], fr = as.data?.frequency || '3x/semana';
+    const e = ev.data?.eval_data || {}, d = ev.data?.diagnosis || {};
+    savedRef.current = { ev: JSON.stringify([e, d]), ex: exKey(ex, fr) };
+    setAssigned(ex); setFreq(fr); setWeekAssign(wa.data || null); setSelProgram(wa.data?.program_id || '');
+    setEvalData(e); setDxData(d); setSessions(ss.data || []); setHistory(hs.data || []);
+    setFicha('ok');
   }
 
   async function loadGcal() {
-    const start = new Date(); start.setHours(0,0,0,0);
-    const end = new Date(); end.setHours(23,59,59,999);
+    const start = new Date(`${hoy()}T00:00:00-04:00`), end = new Date(`${hoy()}T23:59:59-04:00`); // Venezuela
     const { data, error } = await supabase.functions.invoke('google-calendar-today', { body: { timeMin: start.toISOString(), timeMax: end.toISOString() } });
     setGcal(error ? { connected: false } : (data || { connected: false }));
   }
@@ -326,38 +406,48 @@ export default function Fisio() {
   }
 
   async function savePlan() {
-    await supabase.from('patients').update({ plan_sessions: selPt.plan_sessions ?? null }).eq('id', selPt.id);
+    const { id, plan_sessions = null } = selPt;
+    if ((patients.find(p => p.id === id)?.plan_sessions ?? null) === plan_sessions) return;
+    const { error } = await supabase.from('patients').update({ plan_sessions }).eq('id', id);
+    if (failed(error, 'el ciclo')) return;
+    setPatients(ps => ps.map(p => p.id === id ? { ...p, plan_sessions } : p));
     showToast('✓ Ciclo actualizado');
   }
 
   async function addSession() {
     if (!newSession?.title?.trim() && !newSession?.notes?.trim()) return showToast('Escribe un título o notas de la sesión');
     setSavingSession(true);
-    await supabase.from('sessions').insert({
+    const pid = selPt.id;
+    const { error } = await supabase.from('sessions').insert({
       patient_id: selPt.id, fisio_id: user.id,
-      title: newSession.title?.trim() || 'Sesión', date: newSession.date || new Date().toISOString().split('T')[0],
+      title: newSession.title?.trim() || 'Sesión', date: newSession.date || hoy(),
       notes: newSession.notes || '', progress: newSession.progress || ''
     });
+    if (failed(error, 'la sesión')) return setSavingSession(false);
     if (selPt.user_id) await supabase.from('notifications').insert({
       user_id: selPt.user_id, title: '📝 Nueva sesión registrada',
       sub: `Tu fisioterapeuta registró una sesión${newSession.title ? ': ' + newSession.title : ''}`, kind: 'general'
     });
     const { data: ss } = await supabase.from('sessions').select('*').eq('patient_id', selPt.id).order('date', { ascending: false });
-    setSessions(ss || []);
-    setSavingSession(false); setNewSession(null); showToast('✓ Sesión guardada');
+    setSavingSession(false);
+    if (selRef.current !== pid) return;
+    if (ss) setSessions(ss);
+    setNewSession(null); showToast('✓ Sesión guardada');
   }
 
   async function suggestTests() {
     const dx = (dxData.diagnosis || selPt.diagnosis || '').trim();
     if (dx.length < 3) return showToast('Escribe primero el diagnóstico/hipótesis en la sección de abajo');
     setSuggesting(true);
+    const pid = selPt.id, seq = openSeq.current;
     const an = selPt.anamnesis || {};
     const context = [an.reason, an.origin, an.aggrav, an.painMov ? `Dolor ${an.painMov}/10` : ''].filter(Boolean).join('. ');
     const { data, error } = await supabase.functions.invoke('suggest-tests', { body: { diagnosis: dx, context } });
+    if (seq !== openSeq.current || selRef.current !== pid) return;
     setSuggesting(false);
     if (error) { let m = error.message; try { const j = await error.context.json(); if (j?.error) m = j.error; } catch (_) {} return showToast('Error: ' + m); }
     if (data?.error) return showToast('Error: ' + data.error);
-    const existing = Array.isArray(evalData.special_tests) ? evalData.special_tests : [];
+    const existing = Array.isArray(evalRef.current.special_tests) ? evalRef.current.special_tests : [];
     const names = new Set(existing.map(t => (t.name || '').toLowerCase()));
     const add = [];
     (data.groups || []).forEach(g => (g.tests || []).forEach(t => {
@@ -366,7 +456,7 @@ export default function Fisio() {
         names.add((t.name || '').toLowerCase());
       }
     }));
-    setEvalData({ ...evalData, special_tests: [...existing, ...add] });
+    setEvalData(d => ({ ...d, special_tests: [...existing, ...add] }));
     showToast(add.length ? `✓ ${add.length} prueba(s) sugerida(s) — marca el resultado` : 'Sin pruebas nuevas para agregar');
   }
 
@@ -384,15 +474,7 @@ export default function Fisio() {
     const lines = [];
     const an = selPt.anamnesis;
     if (an) AN_FIELDS.forEach(([k, l]) => { if (an[k]) lines.push(`${l}: ${an[k]}`); });
-    EVAL_SECTIONS.forEach(sec => sec.fields.forEach(f => {
-      const v = evalData[f.k];
-      if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) return;
-      lines.push(`${f.label}: ${Array.isArray(v) ? v.join(', ') : v}${f.type === 'range' ? '/10' : ''}`);
-    }));
-    const sts = evalData.special_tests || [];
-    if (sts.length) lines.push('Pruebas especiales: ' + sts.map(t => `${t.name}: ${t.result || 'sin resultado'}`).join('; '));
-    if (evalData.notes) lines.push(`Notas: ${evalData.notes}`);
-    DX_FIELDS.forEach(([k, l]) => { if (dxData[k]) lines.push(`${l}: ${dxData[k]}`); });
+    lines.push(...evalLines(evalData, dxData));
     return lines.join('\n');
   }
 
@@ -400,9 +482,11 @@ export default function Fisio() {
     const summary = buildEvalSummary();
     if (summary.length < 20) return showToast('Completa la evaluación antes de generar el informe');
     setGenReport(true);
+    const pid = selPt.id, seq = openSeq.current;
     const { data, error } = await supabase.functions.invoke('generate-report', {
       body: { name: selPt.name, diagnosis: dxData.diagnosis || selPt.diagnosis || '', summary }
     });
+    if (seq !== openSeq.current || selRef.current !== pid) return; // ya se abrió otra ficha
     setGenReport(false);
     if (error) { let m = error.message; try { const j = await error.context.json(); if (j?.error) m = j.error; } catch (_) {} return showToast('Error: ' + m); }
     if (data?.error) return showToast('Error: ' + data.error);
@@ -437,38 +521,47 @@ export default function Fisio() {
 
   async function saveEvaluation() {
     setSavingEval(true);
-    await supabase.from('evaluations').upsert({
-      patient_id: selPt.id, eval_data: evalData, diagnosis: dxData, updated_at: new Date().toISOString()
+    const pid = selPt.id, snap = JSON.stringify([evalData, dxData]);
+    const { error } = await supabase.from('evaluations').upsert({
+      patient_id: pid, eval_data: evalData, diagnosis: dxData, updated_at: new Date().toISOString()
     });
+    if (failed(error, 'la evaluación')) return setSavingEval(false);
     // reflejar el diagnóstico en la ficha (texto corto de la lista)
     if (dxData.diagnosis) {
-      await supabase.from('patients').update({ diagnosis: dxData.diagnosis }).eq('id', selPt.id);
-      setSelPt({ ...selPt, diagnosis: dxData.diagnosis });
+      const { error: dErr } = await supabase.from('patients').update({ diagnosis: dxData.diagnosis }).eq('id', pid);
+      if (failed(dErr, 'el diagnóstico en la ficha')) return setSavingEval(false);
+      setPatients(ps => ps.map(p => p.id === pid ? { ...p, diagnosis: dxData.diagnosis } : p));
+      setSelPt(s => s?.id === pid ? { ...s, diagnosis: dxData.diagnosis } : s);
     }
     if (selPt.user_id) await supabase.from('notifications').insert({
       user_id: selPt.user_id, title: '🩺 Evaluación actualizada',
       sub: 'Tu fisioterapeuta registró tu evaluación y plan', kind: 'general'
     });
-    setSavingEval(false); showToast('✓ Evaluación guardada'); init();
+    const { data: hs } = await supabase.from('evaluation_history').select('*').eq('patient_id', pid).order('recorded_at', { ascending: false });
+    setSavingEval(false);
+    if (selRef.current === pid) { savedRef.current.ev = snap; if (hs) setHistory(hs); }
+    showToast('✓ Evaluación guardada');
   }
 
   async function assignProgram() {
     if (!selProgram) return showToast('Elige un programa');
-    const today = new Date().toISOString().split('T')[0];
-    await supabase.from('week_assignments').upsert({
+    const today = hoy();
+    const pid = selPt.id;
+    const { error } = await supabase.from('week_assignments').upsert({
       patient_id: selPt.id, program_id: selProgram, start_date: today, assigned_by: user.id
     });
+    if (failed(error, 'el programa')) return;
     if (selPt.user_id) await supabase.from('notifications').insert({
       user_id: selPt.user_id, title: '📆 Programa semanal asignado',
       sub: `Tu fisioterapeuta te asignó el programa "${weekPrograms[selProgram]?.name}"`, kind: 'assignment'
     });
-    const { data: wa } = await supabase.from('week_assignments').select('*').eq('patient_id', selPt.id).maybeSingle();
-    setWeekAssign(wa || null);
+    if (selRef.current === pid) setWeekAssign({ patient_id: pid, program_id: selProgram, start_date: today, assigned_by: user.id });
     showToast('✓ Programa asignado');
   }
 
   async function removeProgram() {
-    await supabase.from('week_assignments').delete().eq('patient_id', selPt.id);
+    const { error } = await supabase.from('week_assignments').delete().eq('patient_id', selPt.id);
+    if (failed(error, 'el cambio')) return;
     setWeekAssign(null); setSelProgram(''); showToast('Programa quitado');
   }
 
@@ -480,9 +573,12 @@ export default function Fisio() {
 
   async function saveAssignment() {
     setSaving(true);
-    await supabase.from('assignments').upsert({
-      patient_id: selPt.id, exercises: assigned, frequency: freq, assigned_by: user.id
+    const pid = selPt.id, snap = exKey(assigned, freq);
+    const { error } = await supabase.from('assignments').upsert({
+      patient_id: pid, exercises: assigned, frequency: freq, assigned_by: user.id
     });
+    if (failed(error, 'la asignación')) return setSaving(false);
+    if (selRef.current === pid) savedRef.current.ex = snap;
     if (selPt.user_id) await supabase.from('notifications').insert({
       user_id: selPt.user_id, title: '🏋️ Ejercicios actualizados',
       sub: `Tu fisioterapeuta te asignó ${assigned.length} ejercicio(s) · ${freq}`, kind: 'assignment'
@@ -492,9 +588,15 @@ export default function Fisio() {
   }
 
   async function clearAssignment() {
-    await supabase.from('assignments').delete().eq('patient_id', selPt.id);
+    const { error } = await supabase.from('assignments').delete().eq('patient_id', selPt.id);
+    if (failed(error, 'el cambio')) return;
+    savedRef.current.ex = exKey([], freq);
     setAssigned([]); setConfirmClear(false); showToast('Asignación eliminada');
   }
+
+  // un registro por día y fisio (el último guardado); el resto queda en la base de datos
+  const seenDays = new Set();
+  const historyDays = history.filter(h => { const k = diaLocal(h.recorded_at) + h.fisio_id; return !seenDays.has(k) && seenDays.add(k); });
 
   const filtered = patients.filter(p =>
     p.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -519,9 +621,20 @@ export default function Fisio() {
           <button className="btn-ol" title="Buscar pacientes / ejercicios" onClick={()=>{setSearchOpen(o=>!o);setGq('');}}
             style={{padding:'6px 11px',fontSize:'1rem',lineHeight:1,...(searchOpen?{background:'var(--accent)',color:'#1a1a1a',borderColor:'var(--accent)'}:{})}}>🔍</button>
           <Notifications userId={user.id} />
-          <button className="btn-ol" onClick={async()=>{await supabase.auth.signOut();router.push('/')}}>Salir</button>
+          <button className="btn-ol" onClick={()=>guard(async()=>{await supabase.auth.signOut();router.push('/')})}>Salir</button>
         </div>
       </header>
+
+      {leaving && (
+        <div role="dialog" aria-modal="true" style={{position:'fixed',inset:0,background:'rgba(0,0,0,.7)',zIndex:2000,display:'flex',alignItems:'center',justifyContent:'center',padding:20}}>
+          <div className="card" style={{maxWidth:360,width:'100%'}}>
+            <strong>Tienes cambios sin guardar</strong>
+            <p style={{fontSize:'.85rem',color:'var(--grey)',margin:'8px 0 16px'}}>Si sales ahora se pierde: {pending.join(', ')} de {selPt?.name}.</p>
+            <button className="btn" style={{width:'100%',marginBottom:8}} onClick={()=>setLeaving(null)}>Volver y guardar</button>
+            <button className="btn-ol" style={{width:'100%',color:'var(--danger)',borderColor:'var(--danger)'}} onClick={()=>{const g=leaving.go;setLeaving(null);g();}}>Salir sin guardar</button>
+          </div>
+        </div>
+      )}
 
       {searchOpen && (
         <div className="card" style={{marginBottom:16}}>
@@ -531,7 +644,7 @@ export default function Fisio() {
             <div>
               {gPts.length>0 && <p style={{fontSize:'.66rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',margin:'4px 0 6px'}}>Pacientes</p>}
               {gPts.map(p => (
-                <div key={'gp'+p.id} onClick={()=>{setSearchOpen(false);setGq('');openPatient(p);}}
+                <div key={'gp'+p.id} onClick={()=>{setSearchOpen(false);setGq('');guard(()=>openPatient(p));}}
                   style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,padding:'8px 0',borderTop:'1px solid var(--border)',cursor:'pointer'}}>
                   <div style={{minWidth:0}}>
                     <strong style={{fontSize:'.85rem'}}>{p.name}</strong>
@@ -553,6 +666,12 @@ export default function Fisio() {
         </div>
       )}
 
+      {loadErr && (
+        <div className="card" style={{marginBottom:14,borderColor:'var(--danger)'}}>
+          <p style={{fontSize:'.85rem',marginBottom:10}}>No se pudieron cargar los pacientes. Revisa tu conexión.</p>
+          <button className="btn" onClick={init}>Reintentar</button>
+        </div>
+      )}
       {!selPt ? (
         <>
           <div className="card" style={{marginBottom:14}}>
@@ -567,7 +686,7 @@ export default function Fisio() {
               </div>
               <input ref={avatarInputRef} type="file" accept="image/*" style={{display:'none'}} onChange={e=>uploadAvatar(e.target.files?.[0])} />
               <div style={{minWidth:0,flex:1}}>
-                <strong style={{fontSize:'1.05rem'}}>{profile?.name}</strong> {profile?.role==='admin' && <span style={{fontSize:'.6rem',color:'var(--ok)'}}>ADMIN</span>}
+                <strong style={{fontSize:'1.05rem'}}>{profile?.name}</strong> {profile?.role==='admin' && <a href="/admin" style={{fontSize:'.75rem',color:'var(--ok)',marginLeft:6}}>Administración ›</a>}
                 <p style={{fontSize:'.75rem',color:'var(--grey)'}}>{user.email}{profile?.phone?` · ${profile.phone}`:''}</p>
               </div>
             </div>
@@ -721,14 +840,23 @@ export default function Fisio() {
               </div>
             </div>
           ))}
-          {!filtered.length && <p style={{color:'var(--grey)'}}>No hay pacientes aún. Se crean al registrarse con su correo.</p>}
+          {!filtered.length && !loadErr && <p style={{color:'var(--grey)'}}>No hay pacientes aún. Se crean al registrarse con su correo.</p>}
           </>)}
         </>
       ) : (
         <>
-          <button className="btn-ol" onClick={()=>setSelPt(null)} style={{marginBottom:18}}>← Pacientes</button>
+          <button className="btn-ol" onClick={()=>guard(closePatient)} style={{marginBottom:18}}>← Pacientes</button>
           <h2>{selPt.name}</h2>
           <p style={{color:'var(--grey)',fontSize:'.85rem',marginBottom:20}}>{selPt.diagnosis}</p>
+
+          {ficha==='cargando' && <p style={{color:'var(--grey)'}}>Cargando ficha…</p>}
+          {ficha==='error' && (
+            <div className="card" style={{borderColor:'var(--danger)'}}>
+              <p style={{fontSize:'.85rem',marginBottom:10}}>No se pudo cargar la ficha completa. Para no pisar datos, no se puede editar hasta que cargue.</p>
+              <button className="btn" onClick={()=>openPatient(selPt)}>Reintentar</button>
+            </div>
+          )}
+          {ficha==='ok' && <>
 
           <div className="card" style={{marginBottom:16}}>
             <h3 style={{fontSize:'.75rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)',marginBottom:12}}>
@@ -772,11 +900,10 @@ export default function Fisio() {
                 {sec.fields.map(f => (
                   <div key={f.k} style={{marginBottom:10}}>
                     <label style={{fontSize:'.75rem',color:'var(--grey)'}}>
-                      {f.label}{f.type==='range' && <> · <strong style={{color:'var(--white)'}}>{evalData[f.k]??0}</strong>/10</>}
+                      {f.label}{f.type==='range' && <> · <strong style={{color:'var(--white)'}}>{evalData[f.k]==null?'sin registrar':`${evalData[f.k]}/10`}</strong></>}
                     </label>
                     {f.type==='range' && (
-                      <input type="range" min="0" max="10" value={evalData[f.k]??0}
-                        onChange={e=>setEvalData({...evalData,[f.k]:+e.target.value})} style={{padding:0,margin:'6px 0'}} />
+                      <PainPicker value={evalData[f.k]} onChange={v=>setEvalData({...evalData,[f.k]:v})} />
                     )}
                     {f.type==='select' && (
                       <select value={evalData[f.k]||''} onChange={e=>setEvalData({...evalData,[f.k]:e.target.value})}>
@@ -854,6 +981,24 @@ export default function Fisio() {
             <button className="btn" onClick={saveEvaluation} disabled={savingEval} style={{marginTop:6}}>
               {savingEval ? 'Guardando…' : '💾 Guardar evaluación'}
             </button>
+
+            {historyDays.length>0 && (
+              <details style={{marginTop:16,borderTop:'1px solid var(--border)',paddingTop:12}}>
+                <summary style={{cursor:'pointer',fontWeight:600,fontSize:'.85rem'}}>🕘 Historial de evaluaciones ({historyDays.length})</summary>
+                {historyDays.map(h => {
+                  const e = h.eval_data || {}, d = h.diagnosis || {};
+                  return (
+                    <details key={h.id} style={{borderTop:'1px solid var(--border)',padding:'10px 0',marginTop:8}}>
+                      <summary style={{cursor:'pointer',fontSize:'.82rem',lineHeight:1.6}}>
+                        <strong>{fechaCorta(h.recorded_at)}</strong>{team[h.fisio_id] ? ` · ${team[h.fisio_id]}` : ''}
+                        <span style={{display:'block',color:'var(--grey)'}}>Dolor {e.pain==null?'—':`${e.pain}/10`} · Fuerza {e.strength?`${parseInt(e.strength)}/5`:'—'} · Movilidad {e.rom?`${ROM_PCT[e.rom]}%`:'—'}</span>
+                      </summary>
+                      <p style={{fontSize:'.8rem',color:'var(--grey)',whiteSpace:'pre-wrap',marginTop:8}}>{evalLines(e, d).join('\n') || 'Sin datos'}</p>
+                    </details>
+                  );
+                })}
+              </details>
+            )}
           </div>
 
           <div className="card" style={{marginBottom:16}}>
@@ -875,12 +1020,14 @@ export default function Fisio() {
               <div ref={reportRef} style={{background:'#fff',color:'#1a1a1a',borderRadius:12,padding:'26px',fontFamily:'system-ui,-apple-system,sans-serif'}}>
                 {(() => {
                   const r = report[reportVer] || {};
-                  const painV = Number(evalData.pain)||0;
+                  const painV = evalData.pain==null ? null : Number(evalData.pain);
                   const strengthV = evalData.strength ? (parseInt(evalData.strength)||0) : null;
                   const romV = ROM_PCT[evalData.rom] ?? null;
+                  const doneTests = (evalData.special_tests||[]).filter(t=>t.result==='Positiva'||t.result==='Negativa').length;
                   const posCount = (evalData.special_tests||[]).filter(t=>t.result==='Positiva').length;
+                  const hasStats = painV!==null || strengthV!==null || romV!==null || doneTests>0;
                   const painColor = painV>=7?'#e5484d':painV>=4?'#f5a623':'#30a46c';
-                  const today = new Date().toLocaleDateString('es-VE',{day:'2-digit',month:'long',year:'numeric'});
+                  const today = new Date().toLocaleDateString('es-VE',{timeZone:TZ,day:'2-digit',month:'long',year:'numeric'});
                   return (<>
                     <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',borderBottom:'2px solid #1a1a1a',paddingBottom:12,marginBottom:16}}>
                       <div>
@@ -894,12 +1041,12 @@ export default function Fisio() {
                       </div>
                     </div>
                     {(dxData.diagnosis||selPt.diagnosis) && <div style={{marginBottom:16}}><span style={{fontSize:'.66rem',textTransform:'uppercase',letterSpacing:'.08em',color:'#888'}}>Diagnóstico</span><div style={{fontSize:'.95rem',fontWeight:600}}>{dxData.diagnosis||selPt.diagnosis}</div></div>}
-                    <div style={{display:'flex',gap:16,flexWrap:'wrap',background:'#f6f6f6',borderRadius:10,padding:'14px 16px',marginBottom:18}}>
-                      <StatBar label="Dolor (EVA)" display={painV+'/10'} pct={painV*10} color={painColor} />
+                    {hasStats && <div style={{display:'flex',gap:16,flexWrap:'wrap',background:'#f6f6f6',borderRadius:10,padding:'14px 16px',marginBottom:18}}>
+                      {painV!==null && <StatBar label="Dolor (EVA)" display={painV+'/10'} pct={painV*10} color={painColor} />}
                       {strengthV!==null && <StatBar label="Fuerza" display={strengthV+'/5'} pct={strengthV*20} color="#3b82f6" />}
                       {romV!==null && <StatBar label="Rango de movimiento" display={romV+'%'} pct={romV} color="#30a46c" />}
-                      <StatBar label="Pruebas positivas" display={String(posCount)} pct={Math.min(100,posCount*25)} color="#8b5cf6" />
-                    </div>
+                      {doneTests>0 && <StatBar label="Pruebas positivas" display={`${posCount} de ${doneTests}`} pct={posCount/doneTests*100} color="#8b5cf6" />}
+                    </div>}
                     <RepSection title="Resumen">{r.resumen}</RepSection>
                     <RepSection title="Pronóstico">{r.pronostico}</RepSection>
                     <RepList title="Objetivos a corto plazo" items={r.objetivos_corto} color="#30a46c" />
@@ -920,7 +1067,7 @@ export default function Fisio() {
                 📝 Sesiones clínicas ({sessions.length})
               </h3>
               <button className="btn-ol" style={{padding:'6px 12px',fontSize:'.72rem'}}
-                onClick={()=>setNewSession(newSession?null:{date:new Date().toISOString().split('T')[0],title:'',notes:'',progress:''})}>
+                onClick={()=>setNewSession(newSession?null:{date:hoy(),title:'',notes:'',progress:''})}>
                 {newSession?'Cancelar':'➕ Nueva sesión'}
               </button>
             </div>
@@ -1037,6 +1184,7 @@ export default function Fisio() {
               </div>
             </details>
           ))}
+          </>}
         </>
       )}
     </main>

@@ -1,5 +1,5 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { syncFisio } from './core.ts';
+import { syncFisio, sugerir, deEvento } from './core.ts';
 
 const API = 'https://www.googleapis.com/calendar/v3';
 const CALLBACK = 'https://xguouudyrveqfpjsaujl.supabase.co/functions/v1/google-oauth-callback';
@@ -80,6 +80,20 @@ const todos = async (cfg: any) => {
   return Promise.all(ts.map((t: any) => sincronizar(t, cfg)));
 };
 
+// Citas con hora del calendario personal, de hoy a 90 días, que aún no se han traído
+async function personales(g: any) {
+  const items: any[] = [];
+  let page = '';
+  do {
+    const r = await g('GET', '/calendars/primary/events?' + new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', maxResults: '250', timeMin: new Date().toISOString(), timeMax: new Date(Date.now() + 90 * 864e5).toISOString(), ...(page ? { pageToken: page } : {}) }));
+    if (!r.ok) throw new Error('Google ' + r.status);
+    items.push(...(r.data.items || [])); page = r.data.nextPageToken || '';
+  } while (page && items.length < 750);
+  const ya = await traidos();
+  return items.filter((e) => e.start?.dateTime && e.end?.dateTime && e.status !== 'cancelled' && !ya.has(e.id));
+}
+const traidos = async () => new Set(must(await db.from('appointments').select('google_source_id').not('google_source_id', 'is', null).gte('created_at', new Date(Date.now() - 200 * 864e5).toISOString()).order('created_at', { ascending: false })).map((r: any) => r.google_source_id));
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
@@ -109,13 +123,26 @@ Deno.serve(async (req: Request) => {
       must(await db.from('google_tokens').update({ access_token: null, refresh_token: null, expiry: null, needs_reconnect: false }).eq('fisio_id', user.id));
       return json(200, { connected: false });
     }
-    if (body.action === 'day') {
+    if (['day', 'import_list', 'import'].includes(body.action)) {
       if (!t?.refresh_token) return json(200, { connected: false });
       if (t.needs_reconnect) return json(200, { connected: false, needsReconnect: true });
+    }
+    if (body.action === 'import_list' || body.action === 'import') {
+      const evs = await personales(google(await acceso(t, cfg)));
+      const ps = must(await db.from('patients').select('id,name,email'));
+      const filas = evs.map((e) => ({ e, p: sugerir(e, ps), d: deEvento(e) }));
+      if (body.action === 'import_list') return json(200, { connected: true, events: filas.map(({ e, p, d }) => ({ id: e.id, summary: e.summary || '(Sin título)', patient: p?.name || null, date: d.date, time: d.time, duration_min: d.duration_min })) });
+      const ids = new Set(Array.isArray(body.ids) ? body.ids : []);
+      const nuevas = filas.filter((x) => ids.has(x.e.id)).map(({ e, p, d }) => ({ fisio_id: user.id, ...d, status: 'agendada', patient_id: p?.id || null, patient_name: p?.name || String(e.summary || 'Cita sin nombre').slice(0, 120), google_source_id: e.id, google_dirty: true }));
+      const hechas = nuevas.length ? must(await db.from('appointments').upsert(nuevas, { onConflict: 'google_source_id', ignoreDuplicates: true }).select('id')) : [];
+      return json(200, { connected: true, imported: hechas.length });
+    }
+    if (body.action === 'day') {
       if (!/^\d{4}-\d\d-\d\d$/.test(body.date || '')) return json(400, { error: 'Fecha inválida' });
       try {
         const r = await google(await acceso(t, cfg))('GET', '/calendars/primary/events?' + new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', maxResults: '50', timeMin: `${body.date}T00:00:00-04:00`, timeMax: `${body.date}T23:59:59-04:00` }));
-        const events = (r.ok ? r.data.items || [] : []).map((e: any) => ({ id: e.id, summary: e.summary || '(Sin título)',
+        const ya = await traidos();
+        const events = (r.ok ? r.data.items || [] : []).filter((e: any) => !ya.has(e.id)).map((e: any) => ({ id: e.id, summary: e.summary || '(Sin título)',
           time: e.start?.dateTime ? new Date(e.start.dateTime).toLocaleTimeString('en-GB', { timeZone: 'America/Caracas', hour: '2-digit', minute: '2-digit' }) : '' }));
         return json(200, { connected: true, email: t.email, lastSync: t.last_sync, problem: !!t.last_error, events });
       } catch (e) {

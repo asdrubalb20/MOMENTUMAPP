@@ -1,7 +1,7 @@
 /* Tokens del sistema de diseño de Momentum (manual 2025) */
 :root{--s0:#262727;--s1:#1c1d1d;--s2:#303131;--s3:#3b3c3c;--ink:#fff;--mut:#b9bcbc;--ac:#a6c8e9;--soft:#323d4b;--on-soft:#a6c8e9;--ln:#474949;--ls:#8a8e8e;--ok:#7fd3a2;--warn:#f0c36a;--danger:#ff9a8b;
---azul:#a6c8e9;--negro:#262727;--cta:#5c8cda;--arena:#d9b99f;--ease:cubic-bezier(.2,.9,.1,1);color-scheme:dark}
-:root[data-theme="claro"]{--s0:#fff;--s1:#f2f2f2;--s2:#f2f3f3;--s3:#e6e8e8;--ink:#262727;--mut:#5a5e5e;--ac:#3466b5;--soft:#e4eef9;--on-soft:#2c5aa3;--ln:#dadcdc;--ls:#7d8282;--ok:#1f7a4d;--warn:#8a5a00;--danger:#b3261e;color-scheme:light}
+--azul:#a6c8e9;--negro:#262727;--cta:#5c8cda;--arena:#d9b99f;--equipo:#d9b99f;--ease:cubic-bezier(.2,.9,.1,1);color-scheme:dark}
+:root[data-theme="claro"]{--s0:#fff;--s1:#f2f2f2;--s2:#f2f3f3;--s3:#e6e8e8;--ink:#262727;--mut:#5a5e5e;--ac:#3466b5;--soft:#e4eef9;--on-soft:#2c5aa3;--ln:#dadcdc;--ls:#7d8282;--ok:#1f7a4d;--warn:#8a5a00;--danger:#b3261e;--equipo:#a8754f;color-scheme:light}
 /* nombres que ya usaba la app */
 :root{--black:var(--s0);--white:var(--ink);--grey:var(--mut);--dim:var(--ls);--accent:var(--azul);--adim:var(--s1);--card:var(--s2);--border:var(--ln)}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}

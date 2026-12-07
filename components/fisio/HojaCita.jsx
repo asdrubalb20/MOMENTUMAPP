@@ -1,8 +1,9 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import Icon from '@/components/Icon';
-import { abierta, hora12, cuando, waLink, ESTADOS } from '@/lib/agenda';
+import Cupo from '@/components/fisio/Cupo';
+import { CUPO, abierta, aMin, pico, hora12, cuando, waLink, ESTADOS } from '@/lib/agenda';
 
 // Crear, mover o cambiar el estado de una cita.
 export default function HojaCita({ cita, patients, team, onClose, onSaved, onSesion, onFicha, showToast }) {
@@ -15,6 +16,16 @@ export default function HojaCita({ cita, patients, team, onClose, onSaved, onSes
   const qq = q.trim().toLowerCase();
   const hallados = qq ? patients.filter(p => p.name.toLowerCase().includes(qq)).slice(0, 5) : [];
 
+  // cuántos pacientes hay ya a esa hora en la unidad
+  const [dia, setDia] = useState([]);
+  useEffect(() => {
+    if (!editar || !f.date) return;
+    let vivo = true;
+    supabase.from('appointments').select('id,time,duration_min,status').eq('date', f.date).then(({ data }) => { if (vivo) setDia(data || []); });
+    return () => { vivo = false; };
+  }, [editar, f.date]);
+  const ocupados = f.time ? pico(dia.filter(c => c.id !== cita.id), aMin(f.time), +f.duration_min) : null;
+
   async function enviar(datos, aviso) {
     if (busy) return;
     setBusy(true);
@@ -22,8 +33,8 @@ export default function HojaCita({ cita, patients, team, onClose, onSaved, onSes
       ? await supabase.from('appointments').update(datos).eq('id', cita.id)
       : await supabase.from('appointments').insert(datos);
     setBusy(false);
-    if (error) return showToast(String(error.message).includes('CITA_CRUZADA')
-      ? `⚠️ ${team[datos.fisio_id || f.fisio_id] || 'Ese fisio'} ya tiene una cita a esa hora.` : '⚠️ NO se guardó la cita. Revisa tu conexión.', 6000);
+    if (error) return showToast(String(error.message).includes('CUPO_LLENO') ? `⚠️ Ya hay ${CUPO} pacientes a esa hora. Elige otra.`
+      : String(error.message).includes('PACIENTE_REPETIDO') ? '⚠️ Ese paciente ya tiene una cita a esa hora.' : '⚠️ NO se guardó la cita. Revisa tu conexión.', 6000);
     showToast(aviso); onSaved(); onClose();
   }
   function guardar() {
@@ -71,6 +82,7 @@ export default function HojaCita({ cita, patients, team, onClose, onSaved, onSes
             <label className="sm">Duración<select value={f.duration_min} onChange={e => set({ duration_min: e.target.value })}>{[30, 45, 60, 90, 120].map(n => <option key={n} value={n}>{n} min</option>)}</select></label>
             <label className="sm">Fisio<select value={f.fisio_id} onChange={e => set({ fisio_id: e.target.value })}>{Object.entries(team).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
           </div>
+          {ocupados != null && <p className="sm" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>A esa hora en la unidad: <Cupo n={ocupados} /></p>}
           <input aria-label="Nota de la cita" placeholder="Nota (opcional)" value={f.notes || ''} onChange={e => set({ notes: e.target.value })} maxLength={200} />
           <button className="cta" disabled={busy} onClick={guardar}>{busy ? 'Guardando…' : cita.id ? 'Guardar cambios' : 'Agendar'}</button>
         </>)}

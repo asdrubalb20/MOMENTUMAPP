@@ -13,6 +13,7 @@ import Hoy from '@/components/fisio/Hoy';
 import Agenda from '@/components/fisio/Agenda';
 import HojaCita from '@/components/fisio/HojaCita';
 import GoogleDia from '@/components/fisio/GoogleDia';
+import TraerGoogle from '@/components/fisio/TraerGoogle';
 import SesionRapida from '@/components/fisio/SesionRapida';
 import { abierta, diasEntre, diaTexto, waLink } from '@/lib/agenda';
 import PainPicker from '@/components/PainPicker';
@@ -158,6 +159,7 @@ export default function Fisio() {
   const [agendaV, setAgendaV] = useState(0);
   const [cita, setCita] = useState(null);        // cita abierta en la hoja
   const [menu, setMenu] = useState(false);
+  const [traer, setTraer] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [gq, setGq] = useState('');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -228,16 +230,18 @@ export default function Fisio() {
   }
 
   async function loadStats() {
-    const [ss, at, ev] = await Promise.all([
+    const [ss, at, ev, ap] = await Promise.all([
       supabase.from('sessions').select('patient_id,date,pain').order('date', { ascending: false }).order('created_at', { ascending: false }),
       supabase.from('attendance').select('patient_id,date'),
       supabase.from('evaluations').select('patient_id'),
+      supabase.from('appointments').select('patient_id').gte('date', hoy()).in('status', ['agendada', 'confirmada']),
     ]);
-    if (ss.error || at.error || ev.error) return;
-    const m = {}, de = id => (m[id] = m[id] || { n: 0, last: '', pain: null, ev: false });
-    ss.data.forEach(x => { const t = de(x.patient_id); t.n++; if (x.date > t.last) t.last = x.date; if (t.pain == null && x.pain != null) t.pain = x.pain; });
+    if (ss.error || at.error || ev.error || ap.error) return;
+    const m = {}, de = id => (m[id] = m[id] || { n: 0, last: '', pain: null, pain0: null, np: 0, ev: false, cita: false });
+    ss.data.forEach(x => { const t = de(x.patient_id); t.n++; if (x.date > t.last) t.last = x.date; if (x.pain != null) { if (t.pain == null) t.pain = x.pain; t.pain0 = x.pain; t.np++; } });
     at.data.forEach(x => { const t = de(x.patient_id); if (x.date > t.last) t.last = x.date; });
     ev.data.forEach(x => { de(x.patient_id).ev = true; });
+    ap.data.forEach(x => { if (x.patient_id) de(x.patient_id).cita = true; });
     setStats(m);
   }
 
@@ -246,7 +250,7 @@ export default function Fisio() {
     setCitasErr(!!error);
     if (!error) setCitasHoy(data || []);
   }
-  const refrescarCitas = uid => { loadHoy(uid); setAgendaV(v => v + 1); };
+  const refrescarCitas = uid => { loadHoy(uid); loadStats(); setAgendaV(v => v + 1); };
   // sube y trae cambios de Google ahora; si falla, el servidor lo repite cada 2 minutos
   async function sincronizar(uid) {
     const { data } = await supabase.functions.invoke('google-sync', { body: { action: 'sync' } });
@@ -615,6 +619,16 @@ export default function Fisio() {
     .filter(p => grupo(p)[filtro] && (p.name.toLowerCase().includes(sq) || (p.diagnosis||'').toLowerCase().includes(sq)))
     .sort((a, b) => a.name.trim().localeCompare(b.name.trim(), 'es'));
   const ir = v => { setView(v); window.scrollTo(0, 0); };
+  // a quién conviene contactar hoy: sin cita futura, o a punto de terminar su ciclo
+  const st = p => stats[p.id] || {};
+  const rec = (a, b) => String(b.created_at).localeCompare(String(a.created_at));
+  const seguimiento = !Object.keys(stats).length ? [] : [
+    ...patients.filter(p => grupo(p).sinvenir && !st(p).cita).sort((a, b) => diasSin(a) - diasSin(b)).slice(0, 2).map(p => ({ p, tipo: 'volver', texto: `${diasSin(p)} días sin venir` })),
+    ...patients.filter(p => p.plan_sessions > 1 && diasSin(p) != null && diasSin(p) <= 14 && p.plan_sessions - st(p).n <= 1 && p.plan_sessions >= st(p).n).slice(0, 2).map(p => ({ p, tipo: 'ciclo', texto: st(p).n === p.plan_sessions ? 'Terminó su ciclo' : 'Le queda 1 sesión del ciclo' })),
+    ...patients.filter(p => !st(p).ev && !st(p).cita && !st(p).last).sort(rec).slice(0, 2).map(p => ({ p, tipo: 'evaluar', texto: 'Registrado, falta evaluar' })),
+  ];
+  const conDolor = patients.filter(p => grupo(p).activos && st(p).np > 1), prom = k => (conDolor.reduce((n, p) => n + st(p)[k], 0) / conDolor.length).toFixed(1).replace('.', ',');
+  const dolorProm = conDolor.length >= 3 ? [prom('pain0'), prom('pain')] : null;
   const dolorSerie = sessions.filter(x => x.pain != null).map(x => x.pain).reverse();
 
   // búsqueda global (lupa del header): pacientes + ejercicios
@@ -647,10 +661,12 @@ export default function Fisio() {
       {cita && <HojaCita key={cita.id||'nueva'} cita={cita} patients={patients} team={team} showToast={showToast} onClose={()=>setCita(null)} onSaved={citasCambiaron}
         onSesion={(p,c)=>guard(()=>iniciarSesion(p,c))} onFicha={p=>guard(()=>openPatient(p))} />}
 
+      {traer && <TraerGoogle onClose={()=>setTraer(false)} onDone={citasCambiaron} onConnect={connectGoogle} showToast={showToast} />}
+
       {!selPt ? (<>
         <header className="top">
-          <span style={{marginRight:'auto'}}><Logo /></span>
-          <Tema />
+          <Logo height={28} />
+          <span style={{flex:1,minWidth:0,paddingLeft:12,fontSize:17,fontWeight:500,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{view==='hoy' && profile?.name ? `Hola, ${profile.name.trim().split(' ')[0]}` : ''}</span>
           <button className="ib" aria-label="Buscar paciente o ejercicio" aria-expanded={searchOpen} onClick={()=>{setSearchOpen(o=>!o);setGq('');}}><Icon n="search" /></button>
           <Notifications userId={user.id} />
           <button aria-label="Mi cuenta" aria-expanded={menu} className="ib" onClick={()=>setMenu(m=>!m)}>
@@ -664,6 +680,7 @@ export default function Fisio() {
             <b style={{fontSize:17}}>{profile?.name}</b><p className="mut sm" style={{marginBottom:12}}>{user.email}</p>
             <input ref={avatarInputRef} type="file" accept="image/*" style={{display:'none'}} onChange={e=>uploadAvatar(e.target.files?.[0])} />
             <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+              <Tema texto />
               <button className="btn-ol" disabled={uploadingAvatar} onClick={()=>avatarInputRef.current?.click()}>{uploadingAvatar?'Subiendo…':'Cambiar foto'}</button>
               {profile?.role==='admin' && <a className="btn-ol" href="/admin">Administración</a>}
               <button className="btn-ol" onClick={async()=>{await supabase.auth.signOut();router.push('/')}}>Cerrar sesión</button>
@@ -685,11 +702,10 @@ export default function Fisio() {
         </div>
       )}
 
-        {view==='hoy' && <Hoy nombre={profile?.name} citas={citasHoy} error={citasErr} onRetry={()=>loadHoy()} patients={patients} stats={stats}
-          porEvaluar={patients.filter(p=>grupo(p).evaluar).length} sinVenir={patients.filter(p=>grupo(p).sinvenir).length}
-          onSesion={iniciarSesion} onFicha={openPatient} onCita={setCita} onAgendar={()=>setCita({date:hoy(),time:'',fisio_id:user.id})} onFiltro={f=>{setFiltro(f);setSearch('');ir('pacientes');}} />}
+        {view==='hoy' && <Hoy me={user.id} team={team} version={agendaV} citas={citasHoy} error={citasErr} onRetry={()=>loadHoy()} patients={patients} stats={stats} seguimiento={seguimiento} dolor={dolorProm}
+          onSesion={iniciarSesion} onFicha={openPatient} onCita={setCita} onNueva={setCita} onEvaluar={async p=>{ if (await openPatient(p)) setTab('evaluacion'); }} onFiltro={f=>{setFiltro(f);setSearch('');ir('pacientes');}} />}
 
-        {view==='agenda' && <Agenda me={user.id} team={team} patients={patients} version={agendaV} onCita={setCita} onNueva={setCita}
+        {view==='agenda' && <Agenda me={user.id} team={team} patients={patients} version={agendaV} onCita={setCita} onNueva={setCita} onTraer={()=>setTraer(true)}
           google={d => <GoogleDia dia={d} onConnect={connectGoogle} showToast={showToast} />} />}
 
         {view==='pacientes' && <div className="entra">

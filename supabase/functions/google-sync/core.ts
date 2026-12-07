@@ -140,3 +140,14 @@ export async function syncFisio(tok, store, g, ahora = Date.now()) {
   }
   return { completa };
 }
+
+// Para importar: propone la ficha solo si hay una única coincidencia clara.
+export function sugerir(ev, ps) {
+  const uno = (xs) => xs.length === 1 ? xs[0] : null;
+  const correos = (ev.attendees || []).map((x) => norm(x.email)), s = norm(limpio(ev.summary));
+  const pal = (x) => norm(x).split(/[^a-z0-9]+/).filter((w) => w.length > 2), ws = pal(s);
+  return uno(ps.filter((p) => p.email && correos.includes(norm(p.email))))
+    || uno(ps.filter((p) => norm(p.name) === s))
+    || uno(ps.filter((p) => pal(p.name).length > 1 && pal(p.name).every((w) => ws.includes(w))))
+    || (ws.length > 1 ? uno(ps.filter((p) => ws.every((w) => pal(p.name).includes(w)))) : null);
+}

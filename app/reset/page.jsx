@@ -1,4 +1,5 @@
 'use client';
+import Logo from '@/components/Logo';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
@@ -38,16 +39,16 @@ export default function Reset() {
   return (
     <main style={{ maxWidth: 420, margin: '0 auto', padding: '80px 24px' }}>
       <div className="logo" style={{ textAlign: 'center', marginBottom: 30 }}>
-        <span className="w4">Mom</span><span className="w6">en</span><span className="w7">tum</span>
+        <Logo height={40} />
       </div>
       <h1 style={{ fontWeight: 700, marginBottom: 16 }}>Nueva contraseña</h1>
 
       {ok ? (
         <div className="card" style={{ borderColor: 'var(--ok)' }}>
-          <p style={{ fontSize: '.9rem' }}>✓ Contraseña actualizada. Redirigiéndote al inicio de sesión…</p>
+          <p style={{ fontSize:'.95rem' }}>✓ Contraseña actualizada. Redirigiéndote al inicio de sesión…</p>
         </div>
       ) : !ready ? (
-        <p style={{ fontSize: '.85rem', color: 'var(--grey)' }}>
+        <p style={{ fontSize:'.95rem', color: 'var(--grey)' }}>
           Verificando el enlace… Si llegaste aquí sin usar el enlace del correo, vuelve a
           <Link href="/recuperar" style={{ color: 'var(--white)' }}> solicitarlo</Link>.
         </p>
@@ -55,12 +56,12 @@ export default function Reset() {
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <input type="password" placeholder="Nueva contraseña (mín. 6)" value={pass} onChange={e => setPass(e.target.value)} required />
           <input type="password" placeholder="Repite la contraseña" value={pass2} onChange={e => setPass2(e.target.value)} required />
-          {err && <p style={{ color: 'var(--danger)', fontSize: '.8rem' }}>{err}</p>}
+          {err && <p style={{ color: 'var(--danger)', fontSize:'.95rem' }}>{err}</p>}
           <button className="btn" disabled={loading}>{loading ? 'Guardando…' : 'Guardar contraseña'}</button>
         </form>
       )}
 
-      <p style={{ textAlign: 'center', marginTop: 24, fontSize: '.82rem' }}>
+      <p style={{ textAlign: 'center', marginTop: 24, fontSize:'.95rem' }}>
         <Link href="/" style={{ color: 'var(--grey)' }}>← Volver al inicio de sesión</Link>
       </p>
     </main>

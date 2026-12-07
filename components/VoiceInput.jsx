@@ -36,8 +36,8 @@ export default function VoiceInput({ value, onChange, placeholder, rows = 3 }) {
     <div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
         <button type="button" onClick={toggle} className="btn-ol"
-          style={{ padding: '5px 12px', fontSize: '.72rem', ...(recording ? { color: 'var(--danger)', borderColor: 'var(--danger)' } : {}) }}>
-          {recording ? '⏹ Detener' : '🎤 Dictar'}
+          style={{ ...(recording ? { color: 'var(--danger)', borderColor: 'var(--danger)' } : {}) }}>
+          {recording ? 'Detener' : 'Dictar'}
         </button>
       </div>
       <textarea rows={rows} placeholder={placeholder} value={value || ''} onChange={e => onChange(e.target.value)} />

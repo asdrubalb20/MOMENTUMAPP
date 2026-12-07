@@ -5,7 +5,16 @@ import { supabase } from '@/lib/supabase';
 import { sections, exercises, weekPrograms } from '@/lib/data';
 import Toast from '@/components/Toast';
 import Notifications from '@/components/Notifications';
-import VoiceInput from '@/components/VoiceInput';
+import Logo from '@/components/Logo';
+import Icon from '@/components/Icon';
+import Tema from '@/components/Tema';
+import PainChart from '@/components/PainChart';
+import Hoy from '@/components/fisio/Hoy';
+import Agenda from '@/components/fisio/Agenda';
+import HojaCita from '@/components/fisio/HojaCita';
+import GoogleDia from '@/components/fisio/GoogleDia';
+import SesionRapida from '@/components/fisio/SesionRapida';
+import { abierta, diasEntre, diaTexto, waLink } from '@/lib/agenda';
 import PainPicker from '@/components/PainPicker';
 import { hoy, diaLocal, fechaCorta, TZ } from '@/lib/fecha';
 import { usuarioActual } from '@/lib/sesion';
@@ -116,14 +125,12 @@ export default function Fisio() {
   const [freq, setFreq] = useState('3x/semana');
   const [saving, setSaving] = useState(false);
   const [profile, setProfile] = useState(null);
-  const [metrics, setMetrics] = useState({pts:0,today:0,month:0});
   const [customs, setCustoms] = useState([]);
   const [newEx, setNewEx] = useState(null);
   const [toast, setToast] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [weekAssign, setWeekAssign] = useState(null);
   const [selProgram, setSelProgram] = useState('');
-  const [attToday, setAttToday] = useState([]);
   const [evalData, setEvalData] = useState({});
   const [dxData, setDxData] = useState({});
   const [savingEval, setSavingEval] = useState(false);
@@ -142,12 +149,17 @@ export default function Fisio() {
   const [sessions, setSessions] = useState([]);
   const [newSession, setNewSession] = useState(null);
   const [savingSession, setSavingSession] = useState(false);
-  const [dashTab, setDashTab] = useState('hoy');
-  const [gcal, setGcal] = useState(null);
+  const [view, setView] = useState('hoy');       // hoy | agenda | pacientes
+  const [tab, setTab] = useState('resumen');     // pestaña de la ficha
+  const [filtro, setFiltro] = useState('todos');
+  const [stats, setStats] = useState({});        // por paciente: n sesiones, última visita, último dolor, evaluado
+  const [citasHoy, setCitasHoy] = useState(null);
+  const [citasErr, setCitasErr] = useState(false);
+  const [agendaV, setAgendaV] = useState(0);
+  const [cita, setCita] = useState(null);        // cita abierta en la hoja
+  const [menu, setMenu] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [gq, setGq] = useState('');
-  const [daySel, setDaySel] = useState(null);
-  const [dayInfo, setDayInfo] = useState({});
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef(null);
   const router = useRouter();
@@ -173,7 +185,7 @@ export default function Fisio() {
   const pending = !selPt || ficha !== 'ok' ? [] : [
     JSON.stringify([evalData, dxData]) !== savedRef.current.ev && 'la evaluación',
     voiceText.trim() && voiceText !== parsedVoice && 'el dictado',
-    (newSession?.title || newSession?.notes || newSession?.progress) && 'la sesión',
+    newSession && (newSession.pain != null || newSession.tec.length > 0 || newSession.notes.trim()) && 'la sesión',
     exKey(assigned, freq) !== savedRef.current.ex && 'los ejercicios',
   ].filter(Boolean);
   const hasPending = pending.length > 0;
@@ -196,7 +208,6 @@ export default function Fisio() {
     const { data: prof } = await supabase.from('profiles').select('*').eq('id', user.id).single();
     if (prof && !['fisio','admin'].includes(prof.role)) return router.push('/paciente');
     setProfile(prof);
-    const today = hoy();
     // clínica compartida: todos los fisios ven a TODOS los pacientes
     const { data, error: ptErr } = await supabase.from('patients').select('*').order('created_at');
     setLoadErr(!!ptErr);
@@ -204,37 +215,53 @@ export default function Fisio() {
     setPatients(data || []);
     const { data: tm } = await supabase.rpc('list_fisios');
     setTeam(Object.fromEntries((tm || []).map(t => [t.id, t.name])));
-    // asistencias que YO marqué hoy
-    const { data: att } = await supabase.from('attendance').select('patient_id').eq('fisio_id', user.id).eq('date', today);
-    const ids = (att || []).map(a => a.patient_id);
-    setAttToday(ids);
-    const monthStart = today.slice(0,8) + '01';
-    const { count: monthCount } = await supabase.from('sessions').select('id',{count:'exact',head:true}).eq('fisio_id', user.id).gte('date', monthStart);
-    setMetrics({ pts: (data||[]).length, today: ids.length, month: monthCount || 0 });
+    loadStats(); loadHoy(user.id);
     const { data: ce } = await supabase.from('custom_exercises').select('*');
     setCustoms(ce || []);
-    loadGcal();
-    if (typeof window !== 'undefined' && window.location.search.includes('gcal=ok')) {
-      showToast('✓ Google Calendar conectado');
+    const gc = new URLSearchParams(window.location.search).get('gcal');
+    if (gc) {
       window.history.replaceState({}, '', '/fisio');
+      setView('agenda');
+      showToast({ ok: '✓ Google Calendar conectado', cancelado: 'No se conectó Google Calendar', permisos: '⚠️ Marca todas las casillas de permisos de Google e intenta de nuevo', vencido: '⚠️ El intento venció. Conecta de nuevo.' }[gc] || '⚠️ Google no aceptó la conexión. Intenta de nuevo.', 6000);
     }
+    sincronizar(user.id);
   }
 
-  async function toggleAttendance(pt) {
-    const today = hoy();
-    if (attToday.includes(pt.id)) {
-      const { error } = await supabase.from('attendance').delete().eq('patient_id', pt.id).eq('fisio_id', user.id).eq('date', today);
-      if (failed(error, 'el cambio')) return;
-      setAttToday(a => a.filter(id => id !== pt.id));
-      setMetrics(m => ({ ...m, today: m.today - 1 }));
-    } else {
-      const { error } = await supabase.from('attendance').insert({ patient_id: pt.id, fisio_id: user.id, date: today });
-      if (failed(error, 'la asistencia')) return;
-      setAttToday(a => [...a, pt.id]);
-      setMetrics(m => ({ ...m, today: m.today + 1 }));
-      showToast(`✓ Atendiste a ${pt.name} hoy`);
-    }
+  async function loadStats() {
+    const [ss, at, ev] = await Promise.all([
+      supabase.from('sessions').select('patient_id,date,pain').order('date', { ascending: false }).order('created_at', { ascending: false }),
+      supabase.from('attendance').select('patient_id,date'),
+      supabase.from('evaluations').select('patient_id'),
+    ]);
+    if (ss.error || at.error || ev.error) return;
+    const m = {}, de = id => (m[id] = m[id] || { n: 0, last: '', pain: null, ev: false });
+    ss.data.forEach(x => { const t = de(x.patient_id); t.n++; if (x.date > t.last) t.last = x.date; if (t.pain == null && x.pain != null) t.pain = x.pain; });
+    at.data.forEach(x => { const t = de(x.patient_id); if (x.date > t.last) t.last = x.date; });
+    ev.data.forEach(x => { de(x.patient_id).ev = true; });
+    setStats(m);
   }
+
+  async function loadHoy(uid = user?.id) {
+    const { data, error } = await supabase.from('appointments').select('*').eq('fisio_id', uid).eq('date', hoy()).order('time');
+    setCitasErr(!!error);
+    if (!error) setCitasHoy(data || []);
+  }
+  const refrescarCitas = uid => { loadHoy(uid); setAgendaV(v => v + 1); };
+  // sube y trae cambios de Google ahora; si falla, el servidor lo repite cada 2 minutos
+  async function sincronizar(uid) {
+    const { data } = await supabase.functions.invoke('google-sync', { body: { action: 'sync' } });
+    if (data?.results?.some(r => r.ok)) refrescarCitas(uid);
+  }
+  const citasCambiaron = () => { refrescarCitas(); sincronizar(user.id); };
+
+  // lo que cambien otros (o Google) aparece solo, sin recargar
+  useEffect(() => {
+    if (!user) return;
+    const r = () => { if (document.visibilityState === 'visible') refrescarCitas(user.id); };
+    const id = setInterval(r, 60000);
+    document.addEventListener('visibilitychange', r);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', r); };
+  }, [user?.id]);
 
   function toggleRecording() {
     const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -336,15 +363,6 @@ export default function Fisio() {
     showToast('✓ Foto actualizada');
   }
 
-  async function openDaySummary(ev) {
-    if (!ev.patient) return;
-    setDaySel(s => s === ev.id ? null : ev.id);
-    if (dayInfo[ev.patient.id]) return;
-    const { count } = await supabase.from('sessions').select('id',{count:'exact',head:true}).eq('patient_id', ev.patient.id);
-    const p = patients.find(x => x.id === ev.patient.id);
-    setDayInfo(m => ({ ...m, [ev.patient.id]: { done: count || 0, planned: p?.plan_sessions || null, diagnosis: p?.diagnosis || '' } }));
-  }
-
   // deja la ficha en blanco: nada de un paciente puede pasar al siguiente
   function resetFicha() {
     openSeq.current++;
@@ -358,14 +376,14 @@ export default function Fisio() {
   function closePatient() { selRef.current = null; resetFicha(); setSelPt(null); }
 
   async function openPatient(pt) {
-    resetFicha();
+    resetFicha(); setTab('resumen'); window.scrollTo(0, 0);
     const seq = openSeq.current;
     selRef.current = pt.id; setSelPt(pt); setFicha('cargando');
     const of = t => supabase.from(t).select('*').eq('patient_id', pt.id);
     const [p, as, wa, ev, ss, hs] = await Promise.all([
       supabase.from('patients').select('*').eq('id', pt.id).maybeSingle(),
       of('assignments').maybeSingle(), of('week_assignments').maybeSingle(), of('evaluations').maybeSingle(),
-      of('sessions').order('date', { ascending: false }), of('evaluation_history').order('recorded_at', { ascending: false }),
+      of('sessions').order('date', { ascending: false }).order('created_at', { ascending: false }), of('evaluation_history').order('recorded_at', { ascending: false }),
     ]);
     if (seq !== openSeq.current) return; // ya se abrió otra ficha
     if ([p, as, wa, ev, ss].some(r => r.error)) return setFicha('error');
@@ -376,33 +394,21 @@ export default function Fisio() {
     setAssigned(ex); setFreq(fr); setWeekAssign(wa.data || null); setSelProgram(wa.data?.program_id || '');
     setEvalData(e); setDxData(d); setSessions(ss.data || []); setHistory(hs.data || []);
     setFicha('ok');
+    return true;
   }
 
-  async function loadGcal() {
-    const start = new Date(`${hoy()}T00:00:00-04:00`), end = new Date(`${hoy()}T23:59:59-04:00`); // Venezuela
-    const { data, error } = await supabase.functions.invoke('google-calendar-today', { body: { timeMin: start.toISOString(), timeMax: end.toISOString() } });
-    setGcal(error ? { connected: false } : (data || { connected: false }));
+  // abre el registro rápido; si el paciente tiene cita hoy, queda enlazada
+  async function iniciarSesion(pt, ap) {
+    if (selRef.current !== pt.id || ficha !== 'ok') { if (!await openPatient(pt)) return; }
+    const c = ap || (citasHoy || []).find(x => x.patient_id === pt.id && abierta(x));
+    setNewSession({ date: c?.date && c.date <= hoy() ? c.date : hoy(), pain: null, tec: [], notes: '', cita: c && c.date <= hoy() ? c.id : null, deHoy: !!ap });
+    window.scrollTo(0, 0);
   }
 
   async function connectGoogle() {
-    const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
-    if (!clientId) return showToast('Falta configurar NEXT_PUBLIC_GOOGLE_CLIENT_ID en Vercel');
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return showToast('Sesión no válida');
-    const state = btoa(JSON.stringify({ t: session.access_token, o: window.location.origin }));
-    const params = new URLSearchParams({
-      client_id: clientId,
-      redirect_uri: 'https://xguouudyrveqfpjsaujl.supabase.co/functions/v1/google-oauth-callback',
-      response_type: 'code',
-      scope: 'https://www.googleapis.com/auth/calendar.readonly openid email',
-      access_type: 'offline', prompt: 'consent', state,
-    });
-    window.location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + params.toString();
-  }
-
-  function openPatientById(id) {
-    const p = patients.find(x => x.id === id);
-    if (p) openPatient(p); else showToast('Ese paciente no está en tu lista');
+    const { data, error } = await supabase.functions.invoke('google-sync', { body: { action: 'start', origin: window.location.origin } });
+    if (error || !data?.url) return showToast('⚠️ No se pudo abrir Google. Intenta de nuevo.', 6000);
+    window.location.href = data.url;
   }
 
   async function savePlan() {
@@ -415,24 +421,22 @@ export default function Fisio() {
   }
 
   async function addSession() {
-    if (!newSession?.title?.trim() && !newSession?.notes?.trim()) return showToast('Escribe un título o notas de la sesión');
+    const d = newSession, pid = selPt.id, pt = selPt;
     setSavingSession(true);
-    const pid = selPt.id;
     const { error } = await supabase.from('sessions').insert({
-      patient_id: selPt.id, fisio_id: user.id,
-      title: newSession.title?.trim() || 'Sesión', date: newSession.date || hoy(),
-      notes: newSession.notes || '', progress: newSession.progress || ''
+      patient_id: pid, fisio_id: user.id, title: `Sesión ${sessions.length + 1}`, date: d.date,
+      notes: d.notes.trim(), progress: '', pain: d.pain, techniques: d.tec, appointment_id: d.cita
     });
     if (failed(error, 'la sesión')) return setSavingSession(false);
-    if (selPt.user_id) await supabase.from('notifications').insert({
-      user_id: selPt.user_id, title: '📝 Nueva sesión registrada',
-      sub: `Tu fisioterapeuta registró una sesión${newSession.title ? ': ' + newSession.title : ''}`, kind: 'general'
+    let citaErr = null;
+    if (d.cita) ({ error: citaErr } = await supabase.from('appointments').update({ status: 'completada' }).eq('id', d.cita));
+    if (pt.user_id) await supabase.from('notifications').insert({
+      user_id: pt.user_id, title: 'Nueva sesión registrada', sub: 'Tu fisioterapeuta registró tu sesión', kind: 'general'
     });
-    const { data: ss } = await supabase.from('sessions').select('*').eq('patient_id', selPt.id).order('date', { ascending: false });
-    setSavingSession(false);
-    if (selRef.current !== pid) return;
-    if (ss) setSessions(ss);
-    setNewSession(null); showToast('✓ Sesión guardada');
+    const { data: ss } = await supabase.from('sessions').select('*').eq('patient_id', pid).order('date', { ascending: false }).order('created_at', { ascending: false });
+    setSavingSession(false); loadStats(); citasCambiaron();
+    if (selRef.current === pid) { if (ss) setSessions(ss); setNewSession(null); setTab('resumen'); window.scrollTo(0, 0); if (d.deHoy && view === 'hoy') closePatient(); }
+    showToast(citaErr ? '⚠️ Sesión guardada, pero la cita no quedó como atendida.' : `✓ Sesión de ${pt.name.trim().split(' ')[0]} guardada`, citaErr ? 6000 : 2800);
   }
 
   async function suggestTests() {
@@ -534,11 +538,11 @@ export default function Fisio() {
       setSelPt(s => s?.id === pid ? { ...s, diagnosis: dxData.diagnosis } : s);
     }
     if (selPt.user_id) await supabase.from('notifications').insert({
-      user_id: selPt.user_id, title: '🩺 Evaluación actualizada',
+      user_id: selPt.user_id, title: 'Evaluación actualizada',
       sub: 'Tu fisioterapeuta registró tu evaluación y plan', kind: 'general'
     });
     const { data: hs } = await supabase.from('evaluation_history').select('*').eq('patient_id', pid).order('recorded_at', { ascending: false });
-    setSavingEval(false);
+    setSavingEval(false); loadStats();
     if (selRef.current === pid) { savedRef.current.ev = snap; if (hs) setHistory(hs); }
     showToast('✓ Evaluación guardada');
   }
@@ -552,7 +556,7 @@ export default function Fisio() {
     });
     if (failed(error, 'el programa')) return;
     if (selPt.user_id) await supabase.from('notifications').insert({
-      user_id: selPt.user_id, title: '📆 Programa semanal asignado',
+      user_id: selPt.user_id, title: 'Programa semanal asignado',
       sub: `Tu fisioterapeuta te asignó el programa "${weekPrograms[selProgram]?.name}"`, kind: 'assignment'
     });
     if (selRef.current === pid) setWeekAssign({ patient_id: pid, program_id: selProgram, start_date: today, assigned_by: user.id });
@@ -580,7 +584,7 @@ export default function Fisio() {
     if (failed(error, 'la asignación')) return setSaving(false);
     if (selRef.current === pid) savedRef.current.ex = snap;
     if (selPt.user_id) await supabase.from('notifications').insert({
-      user_id: selPt.user_id, title: '🏋️ Ejercicios actualizados',
+      user_id: selPt.user_id, title: 'Ejercicios actualizados',
       sub: `Tu fisioterapeuta te asignó ${assigned.length} ejercicio(s) · ${freq}`, kind: 'assignment'
     });
     setSaving(false);
@@ -598,9 +602,20 @@ export default function Fisio() {
   const seenDays = new Set();
   const historyDays = history.filter(h => { const k = diaLocal(h.recorded_at) + h.fisio_id; return !seenDays.has(k) && seenDays.add(k); });
 
-  const filtered = patients.filter(p =>
-    p.name.toLowerCase().includes(search.toLowerCase()) ||
-    (p.diagnosis||'').toLowerCase().includes(search.toLowerCase()));
+  const diasSin = p => stats[p.id]?.last ? diasEntre(stats[p.id].last, hoy()) : null;
+  const grupo = p => {
+    const t = stats[p.id], d = diasSin(p);
+    return {
+      todos: true, evaluar: !t?.ev, activos: d != null && d <= 14,
+      sinvenir: d != null && d > 14 && d <= 120 && !(p.plan_sessions && t.n >= p.plan_sessions),
+    };
+  };
+  const sq = search.trim().toLowerCase();
+  const filtered = patients
+    .filter(p => grupo(p)[filtro] && (p.name.toLowerCase().includes(sq) || (p.diagnosis||'').toLowerCase().includes(sq)))
+    .sort((a, b) => a.name.trim().localeCompare(b.name.trim(), 'es'));
+  const ir = v => { setView(v); window.scrollTo(0, 0); };
+  const dolorSerie = sessions.filter(x => x.pain != null).map(x => x.pain).reverse();
 
   // búsqueda global (lupa del header): pacientes + ejercicios
   const exFlat = [];
@@ -612,160 +627,80 @@ export default function Fisio() {
 
   if (!user) return <p style={{padding:40}}>Cargando…</p>;
 
+  const sesionAbierta = selPt && ficha === 'ok' && newSession;
+  const wa = selPt && waLink(selPt.phone);
   return (
-    <main style={{maxWidth:900,margin:'0 auto',padding:'32px 20px'}}>
+    <main className="shell">
       <Toast msg={toast} />
-      <header style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:28}}>
-        <div className="logo"><span className="w4">Mom</span><span className="w6">en</span><span className="w7">tum</span></div>
-        <div style={{display:'flex',gap:10,alignItems:'center'}}>
-          <button className="btn-ol" title="Buscar pacientes / ejercicios" onClick={()=>{setSearchOpen(o=>!o);setGq('');}}
-            style={{padding:'6px 11px',fontSize:'1rem',lineHeight:1,...(searchOpen?{background:'var(--accent)',color:'#1a1a1a',borderColor:'var(--accent)'}:{})}}>🔍</button>
-          <Notifications userId={user.id} />
-          <button className="btn-ol" onClick={()=>guard(async()=>{await supabase.auth.signOut();router.push('/')})}>Salir</button>
-        </div>
-      </header>
-
       {leaving && (
         <div role="dialog" aria-modal="true" style={{position:'fixed',inset:0,background:'rgba(0,0,0,.7)',zIndex:2000,display:'flex',alignItems:'center',justifyContent:'center',padding:20}}>
           <div className="card" style={{maxWidth:360,width:'100%'}}>
             <strong>Tienes cambios sin guardar</strong>
-            <p style={{fontSize:'.85rem',color:'var(--grey)',margin:'8px 0 16px'}}>Si sales ahora se pierde: {pending.join(', ')} de {selPt?.name}.</p>
+            <p style={{fontSize:'.9rem',color:'var(--grey)',margin:'8px 0 16px'}}>Si sales ahora se pierde: {pending.join(', ')} de {selPt?.name}.</p>
             <button className="btn" style={{width:'100%',marginBottom:8}} onClick={()=>setLeaving(null)}>Volver y guardar</button>
             <button className="btn-ol" style={{width:'100%',color:'var(--danger)',borderColor:'var(--danger)'}} onClick={()=>{const g=leaving.go;setLeaving(null);g();}}>Salir sin guardar</button>
           </div>
         </div>
       )}
 
-      {searchOpen && (
-        <div className="card" style={{marginBottom:16}}>
-          <input autoFocus placeholder="🔍 Buscar paciente o ejercicio…" value={gq}
-            onChange={e=>setGq(e.target.value)} style={{marginBottom: gqq?12:0}} />
-          {gqq && (
-            <div>
-              {gPts.length>0 && <p style={{fontSize:'.66rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',margin:'4px 0 6px'}}>Pacientes</p>}
-              {gPts.map(p => (
-                <div key={'gp'+p.id} onClick={()=>{setSearchOpen(false);setGq('');guard(()=>openPatient(p));}}
-                  style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,padding:'8px 0',borderTop:'1px solid var(--border)',cursor:'pointer'}}>
-                  <div style={{minWidth:0}}>
-                    <strong style={{fontSize:'.85rem'}}>{p.name}</strong>
-                    <p style={{fontSize:'.72rem',color:'var(--grey)'}}>{p.diagnosis||'Sin diagnóstico'}</p>
-                  </div>
-                  <span style={{color:'var(--accent)',fontSize:'.8rem'}}>Ver ficha ›</span>
-                </div>
-              ))}
-              {gExs.length>0 && <p style={{fontSize:'.66rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',margin:'12px 0 6px'}}>Ejercicios</p>}
-              {gExs.map((e,i) => (
-                <div key={'ge'+i} style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,padding:'8px 0',borderTop:'1px solid var(--border)'}}>
-                  <span style={{fontSize:'.82rem'}}>{e.icon} {e.name} {e.custom && <em style={{fontSize:'.66rem',color:'var(--accent)'}}>· propio</em>}</span>
-                  <span style={{fontSize:'.7rem',color:'var(--grey)'}}>{e.section}{e.sets?` · ${e.sets}`:''}</span>
-                </div>
-              ))}
-              {!gPts.length && !gExs.length && <p style={{fontSize:'.8rem',color:'var(--grey)'}}>Sin resultados para “{gq}”.</p>}
-            </div>
-          )}
-        </div>
-      )}
 
+      {cita && <HojaCita key={cita.id||'nueva'} cita={cita} patients={patients} team={team} showToast={showToast} onClose={()=>setCita(null)} onSaved={citasCambiaron}
+        onSesion={(p,c)=>guard(()=>iniciarSesion(p,c))} onFicha={p=>guard(()=>openPatient(p))} />}
+
+      {!selPt ? (<>
+        <header className="top">
+          <span style={{marginRight:'auto'}}><Logo /></span>
+          <Tema />
+          <button className="ib" aria-label="Buscar paciente o ejercicio" aria-expanded={searchOpen} onClick={()=>{setSearchOpen(o=>!o);setGq('');}}><Icon n="search" /></button>
+          <Notifications userId={user.id} />
+          <button aria-label="Mi cuenta" aria-expanded={menu} className="ib" onClick={()=>setMenu(m=>!m)}>
+            <span style={{width:34,height:34,background:'var(--soft)',color:'var(--on-soft)',overflow:'hidden',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:15}}>
+              {profile?.avatar_url ? <img src={profile.avatar_url} alt="" style={{width:'100%',height:'100%',objectFit:'cover'}} /> : (profile?.name||'?').trim().charAt(0).toUpperCase()}
+            </span>
+          </button>
+        </header>
+        {menu && (
+          <div className="card entra" style={{marginBottom:18}}>
+            <b style={{fontSize:17}}>{profile?.name}</b><p className="mut sm" style={{marginBottom:12}}>{user.email}</p>
+            <input ref={avatarInputRef} type="file" accept="image/*" style={{display:'none'}} onChange={e=>uploadAvatar(e.target.files?.[0])} />
+            <div style={{display:'flex',flexWrap:'wrap',gap:8}}>
+              <button className="btn-ol" disabled={uploadingAvatar} onClick={()=>avatarInputRef.current?.click()}>{uploadingAvatar?'Subiendo…':'Cambiar foto'}</button>
+              {profile?.role==='admin' && <a className="btn-ol" href="/admin">Administración</a>}
+              <button className="btn-ol" onClick={async()=>{await supabase.auth.signOut();router.push('/')}}>Cerrar sesión</button>
+            </div>
+          </div>
+        )}
+        {searchOpen && (
+          <div style={{marginBottom:18}}>
+            <input autoFocus aria-label="Buscar paciente o ejercicio" placeholder="Paciente, lesión o ejercicio" value={gq} onChange={e=>setGq(e.target.value)} />
+            {gPts.map(p => <button key={p.id} className="row" onClick={()=>{setSearchOpen(false);setGq('');openPatient(p);}}><span style={{flex:1}}><b>{p.name}</b><span className="mut sm">{p.diagnosis||'Sin diagnóstico'}</span></span><Icon n="next" size={18} /></button>)}
+            {gExs.map((e,i) => <div key={'e'+i} className="row" style={{minHeight:52}}><span style={{flex:1}}><b>{e.name}</b><span className="mut sm">{e.section}{e.sets?` · ${e.sets}`:''}</span></span></div>)}
+            {gqq && !gPts.length && !gExs.length && <p className="mut" style={{paddingTop:12}}>Sin resultados para “{gq}”.</p>}
+          </div>
+        )}
       {loadErr && (
         <div className="card" style={{marginBottom:14,borderColor:'var(--danger)'}}>
-          <p style={{fontSize:'.85rem',marginBottom:10}}>No se pudieron cargar los pacientes. Revisa tu conexión.</p>
+          <p style={{fontSize:'.9rem',marginBottom:10}}>No se pudieron cargar los pacientes. Revisa tu conexión.</p>
           <button className="btn" onClick={init}>Reintentar</button>
         </div>
       )}
-      {!selPt ? (
-        <>
-          <div className="card" style={{marginBottom:14}}>
-            <div style={{display:'flex',gap:14,alignItems:'center',flexWrap:'wrap'}}>
-              <div onClick={()=>avatarInputRef.current?.click()} title="Cambiar foto de perfil"
-                style={{width:64,height:64,borderRadius:'50%',flexShrink:0,cursor:'pointer',overflow:'hidden',position:'relative',
-                  background:'var(--adim)',border:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'center'}}>
-                {profile?.avatar_url
-                  ? <img src={profile.avatar_url} alt="" style={{width:'100%',height:'100%',objectFit:'cover'}} />
-                  : <span style={{fontSize:'1.5rem',fontWeight:700,color:'var(--grey)'}}>{(profile?.name||'?').trim().charAt(0).toUpperCase()}</span>}
-                <span style={{position:'absolute',bottom:0,right:0,background:'var(--accent)',color:'#1a1a1a',fontSize:'.62rem',padding:'1px 5px',borderTopLeftRadius:7}}>{uploadingAvatar?'…':'✎'}</span>
-              </div>
-              <input ref={avatarInputRef} type="file" accept="image/*" style={{display:'none'}} onChange={e=>uploadAvatar(e.target.files?.[0])} />
-              <div style={{minWidth:0,flex:1}}>
-                <strong style={{fontSize:'1.05rem'}}>{profile?.name}</strong> {profile?.role==='admin' && <a href="/admin" style={{fontSize:'.75rem',color:'var(--ok)',marginLeft:6}}>Administración ›</a>}
-                <p style={{fontSize:'.75rem',color:'var(--grey)'}}>{user.email}{profile?.phone?` · ${profile.phone}`:''}</p>
-              </div>
-            </div>
-            <div style={{display:'flex',gap:8,marginTop:14,flexWrap:'wrap'}}>
-              {[['Pacientes',metrics.pts],['Atendidos hoy',metrics.today],['Sesiones (mes)',metrics.month],['Agenda hoy',gcal?.connected?(gcal.events?.length||0):'—']].map(([l,v])=>(
-                <div key={l} style={{flex:'1 1 70px',textAlign:'center',background:'var(--adim)',border:'1px solid var(--border)',borderRadius:10,padding:'10px 6px'}}>
-                  <div style={{fontSize:'1.35rem',fontWeight:700}}>{v}</div>
-                  <div style={{fontSize:'.57rem',color:'var(--grey)',textTransform:'uppercase',letterSpacing:'.07em'}}>{l}</div>
-                </div>
-              ))}
-            </div>
-          </div>
 
-          <div style={{display:'flex',gap:8,marginBottom:16}}>
-            {[['hoy','📅 Hoy'],['pacientes','👥 Pacientes']].map(([k,l])=>(
-              <button key={k} onClick={()=>setDashTab(k)}
-                style={{flex:1,padding:'12px',borderRadius:9,fontSize:'.85rem',fontWeight:600,
-                  background:dashTab===k?'var(--accent)':'none',color:dashTab===k?'#1a1a1a':'var(--grey)',
-                  border:dashTab===k?'none':'1px solid var(--dim)'}}>{l}</button>
-            ))}
-          </div>
+        {view==='hoy' && <Hoy nombre={profile?.name} citas={citasHoy} error={citasErr} onRetry={()=>loadHoy()} patients={patients} stats={stats}
+          porEvaluar={patients.filter(p=>grupo(p).evaluar).length} sinVenir={patients.filter(p=>grupo(p).sinvenir).length}
+          onSesion={iniciarSesion} onFicha={openPatient} onCita={setCita} onAgendar={()=>setCita({date:hoy(),time:'',fisio_id:user.id})} onFiltro={f=>{setFiltro(f);setSearch('');ir('pacientes');}} />}
 
-          {dashTab==='hoy' && (<>
-          <div className="card" style={{marginBottom:14}}>
-            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10,flexWrap:'wrap',gap:6}}>
-              <strong style={{fontSize:'.8rem'}}>🗓️ Agendados hoy (Google Calendar)</strong>
-              {gcal?.connected && <span style={{fontSize:'.62rem',color:'var(--grey)'}}>{gcal.email}</span>}
-            </div>
-            {!gcal ? (
-              <p style={{fontSize:'.78rem',color:'var(--grey)'}}>Cargando…</p>
-            ) : !gcal.connected ? (
-              <div>
-                <p style={{fontSize:'.78rem',color:'var(--grey)',marginBottom:10}}>Conecta tu Google Calendar para ver aquí a tus pacientes agendados hoy.</p>
-                <button className="btn" onClick={connectGoogle}>🔗 Conectar Google Calendar</button>
-              </div>
-            ) : !gcal.events?.length ? (
-              <p style={{fontSize:'.78rem',color:'var(--grey)'}}>No tienes eventos hoy en tu calendario.</p>
-            ) : (
-              gcal.events.map(ev => (
-                <div key={ev.id} style={{borderTop:'1px solid var(--border)'}}>
-                  <div onClick={()=>ev.patient && openDaySummary(ev)}
-                    style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,padding:'9px 0',cursor:ev.patient?'pointer':'default'}}>
-                    <div style={{minWidth:0}}>
-                      <span style={{fontSize:'.85rem'}}><strong>{ev.time}</strong> · {ev.patient ? ev.patient.name : ev.summary}</span>
-                      {!ev.patient && <p style={{fontSize:'.66rem',color:'var(--grey)'}}>Sin paciente enlazado{ev.guests?.length?` · ${ev.guests[0]}`:''}</p>}
-                    </div>
-                    {ev.patient ? <span style={{color:'var(--accent)',fontSize:'.8rem'}}>{daySel===ev.id?'Ocultar ▲':'Ver ▾'}</span> : <span style={{fontSize:'.62rem',color:'var(--grey)'}}>sin ficha</span>}
-                  </div>
-                  {ev.patient && daySel===ev.id && (
-                    <div style={{background:'var(--adim)',border:'1px solid var(--border)',borderRadius:10,padding:'10px 12px',margin:'0 0 10px'}}>
-                      <p style={{fontSize:'.66rem',letterSpacing:'.08em',textTransform:'uppercase',color:'var(--grey)'}}>Diagnóstico</p>
-                      <p style={{fontSize:'.85rem',marginBottom:8}}>{dayInfo[ev.patient.id]?.diagnosis || <span style={{color:'var(--grey)'}}>Sin diagnóstico registrado</span>}</p>
-                      <p style={{fontSize:'.82rem',marginBottom:10}}>
-                        Sesión actual: <strong>{(dayInfo[ev.patient.id]?.done ?? 0) + 1}</strong>
-                        {' · '}Realizadas: <strong>{dayInfo[ev.patient.id]?.done ?? 0}</strong>
-                        {dayInfo[ev.patient.id]?.planned ? <span style={{color:'var(--grey)'}}> / {dayInfo[ev.patient.id].planned} del ciclo</span> : null}
-                      </p>
-                      <button className="btn" style={{padding:'7px 14px',fontSize:'.78rem'}} onClick={()=>openPatientById(ev.patient.id)}>Abrir ficha completa ›</button>
-                    </div>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
+        {view==='agenda' && <Agenda me={user.id} team={team} patients={patients} version={agendaV} onCita={setCita} onNueva={setCita}
+          google={d => <GoogleDia dia={d} onConnect={connectGoogle} showToast={showToast} />} />}
 
-          </>)}
-
-          {dashTab==='pacientes' && (<>
-          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16,flexWrap:'wrap',gap:8}}>
-            <h2>Pacientes</h2>
-            <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-              <button className="btn-ol" onClick={()=>setNewPt(newPt?null:{name:'',email:'',password:'',cedula:'',phone:'',dob:''})}>➕ Nuevo paciente</button>
-              <button className="btn-ol" onClick={()=>setNewEx(newEx?null:{section_id:'hombro',name:'',doseType:'reps',series:3,reps:12,seconds:30,zone:'Fuerza',level:'Básico',intent:'',stepsTxt:''})}>➕ Añadir ejercicio</button>
-            </div>
+        {view==='pacientes' && <div className="entra">
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14,gap:8}}>
+            <h1 style={{fontSize:28}}>Pacientes</h1>
+            <button className="btn-ol" onClick={()=>setNewPt(newPt?null:{name:'',email:'',password:'',cedula:'',phone:'',dob:''})}><Icon n="plus" size={18} />Paciente</button>
           </div>
           {newPt && (
             <div className="card" style={{marginBottom:14,display:'flex',flexDirection:'column',gap:8}}>
-              <strong style={{fontSize:'.85rem'}}>Nuevo paciente</strong>
-              <p style={{fontSize:'.72rem',color:'var(--grey)',marginTop:-4}}>Se crea la ficha y una cuenta para que el paciente pueda entrar con su correo y contraseña.</p>
+              <strong style={{fontSize:'.9rem'}}>Nuevo paciente</strong>
+              <p style={{fontSize:'.82rem',color:'var(--grey)',marginTop:-4}}>Se crea la ficha y una cuenta para que el paciente pueda entrar con su correo y contraseña.</p>
               <input placeholder="Nombre y apellido" value={newPt.name} onChange={e=>setNewPt({...newPt,name:e.target.value})} maxLength={80} />
               <input placeholder="Cédula" value={newPt.cedula} onChange={e=>setNewPt({...newPt,cedula:e.target.value})} maxLength={15} />
               <input type="date" value={newPt.dob} onChange={e=>setNewPt({...newPt,dob:e.target.value})} />
@@ -778,128 +713,101 @@ export default function Fisio() {
               </div>
             </div>
           )}
-          {newEx && (
-            <div className="card" style={{marginBottom:14,display:'flex',flexDirection:'column',gap:8}}>
-              <select value={newEx.section_id} onChange={e=>setNewEx({...newEx,section_id:e.target.value})}>
-                {sections.map(s=><option key={s.id} value={s.id}>{s.icon} {s.name}</option>)}
-              </select>
-              <input placeholder="Nombre del ejercicio" value={newEx.name} onChange={e=>setNewEx({...newEx,name:e.target.value})} />
 
-              <div>
-                <p style={{fontSize:'.68rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',marginBottom:6}}>Tipo de dosis</p>
-                <div style={{display:'flex',gap:8,marginBottom:8}}>
-                  {[['reps','🔁 Series × reps'],['timer','⏱ Temporizador']].map(([k,l])=>(
-                    <button key={k} type="button" onClick={()=>setNewEx({...newEx,doseType:k})}
-                      style={{flex:1,padding:'10px',borderRadius:9,fontSize:'.8rem',fontWeight:600,
-                        background:newEx.doseType===k?'var(--accent)':'none',color:newEx.doseType===k?'#1a1a1a':'var(--grey)',
-                        border:newEx.doseType===k?'none':'1px solid var(--dim)'}}>{l}</button>
-                  ))}
-                </div>
-                {newEx.doseType==='reps' ? (
-                  <div style={{display:'flex',gap:8,alignItems:'center'}}>
-                    <input type="number" min="1" placeholder="Series" value={newEx.series} onChange={e=>setNewEx({...newEx,series:e.target.value})} />
-                    <span style={{color:'var(--grey)'}}>×</span>
-                    <input type="number" min="1" placeholder="Reps" value={newEx.reps} onChange={e=>setNewEx({...newEx,reps:e.target.value})} />
-                    <span style={{color:'var(--grey)',fontSize:'.8rem'}}>reps</span>
-                  </div>
-                ) : (
-                  <div style={{display:'flex',gap:8,alignItems:'center'}}>
-                    <input type="number" min="1" placeholder="Series" value={newEx.series} onChange={e=>setNewEx({...newEx,series:e.target.value})} />
-                    <span style={{color:'var(--grey)'}}>×</span>
-                    <input type="number" min="1" placeholder="Segundos" value={newEx.seconds} onChange={e=>setNewEx({...newEx,seconds:e.target.value})} />
-                    <span style={{color:'var(--grey)',fontSize:'.8rem'}}>seg</span>
-                  </div>
-                )}
-                <p style={{fontSize:'.72rem',color:'var(--grey)',marginTop:6}}>Dosis: <strong style={{color:'var(--white)'}}>{buildDose(newEx)}</strong></p>
-              </div>
+          <input aria-label="Buscar paciente" placeholder="Nombre o lesión" value={search} onChange={e=>setSearch(e.target.value)} style={{marginBottom:12}} />
+          <div className="scrollx" style={{marginBottom:6}}>
+            {[['todos','Todos'],['activos','Activos'],['evaluar','Por evaluar'],['sinvenir','Sin venir']].map(([k,l])=><button key={k} className="chip" aria-pressed={filtro===k} onClick={()=>setFiltro(k)}>{l}</button>)}
+          </div>
+          {filtered.map(p => {
+            const t = stats[p.id] || {}, d = diasSin(p);
+            return (
+              <button key={p.id} className="row" style={{minHeight:76}} onClick={()=>openPatient(p)}>
+                <span style={{width:44,height:44,background:'var(--soft)',color:'var(--on-soft)',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,flexShrink:0}}>{p.name.trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase()}</span>
+                <span style={{flex:1,minWidth:0}}><b>{p.name}</b><span className="mut sm" style={{display:'block'}}>{p.age?`${p.age} años · `:''}{p.diagnosis}</span>
+                  {p.plan_sessions>0 && <span className="bar" style={{display:'block',height:4,marginTop:6}}><div style={{width:`${Math.min(100,(t.n||0)/p.plan_sessions*100)}%`}} /></span>}</span>
+                <span className="mut xs" style={{textAlign:'right',flexShrink:0}}>{p.plan_sessions>0 ? `${t.n||0} de ${p.plan_sessions}` : !t.ev ? 'Por evaluar' : ''}{d!=null && <><br />{d===0?'hoy':`hace ${d} d`}</>}</span>
+              </button>
+            );
+          })}
+          {!filtered.length && !loadErr && <p className="mut" style={{padding:'18px 0'}}>{patients.length?'Ningún paciente con ese filtro.':'Aún no hay pacientes.'}</p>}
+        </div>}
 
-              <input placeholder="Intención clínica" value={newEx.intent} onChange={e=>setNewEx({...newEx,intent:e.target.value})} />
-              <textarea placeholder="Pasos (uno por línea)" rows={3} value={newEx.stepsTxt} onChange={e=>setNewEx({...newEx,stepsTxt:e.target.value})} />
-              <div style={{display:'flex',gap:8}}>
-                <button className="btn" onClick={addCustomEx}>Guardar ejercicio</button>
-                <button className="btn-ol" onClick={()=>setNewEx(null)}>Cancelar</button>
-              </div>
-            </div>
-          )}
-          <input placeholder="🔍 Buscar por nombre o diagnóstico…" value={search}
-            onChange={e=>setSearch(e.target.value)} style={{marginBottom:16}} />
-          {filtered.map(p => (
-            <div key={p.id} className="card" style={{marginBottom:10,cursor:'pointer',display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8}}
-              onClick={()=>openPatient(p)}>
-              <div style={{minWidth:0}}>
-                <strong>{p.name}</strong>
-                <p style={{fontSize:'.78rem',color:'var(--grey)'}}>{p.age ? `${p.age} años · ` : ''}{p.diagnosis}</p>
-              </div>
-              <div style={{display:'flex',alignItems:'center',gap:12,marginLeft:'auto'}} onClick={e=>e.stopPropagation()}>
-                <button onClick={()=>toggleAttendance(p)}
-                  className={attToday.includes(p.id) ? 'btn' : 'btn-ol'}
-                  style={{padding:'7px 12px',fontSize:'.72rem',...(attToday.includes(p.id)?{}:{color:'var(--ok)',borderColor:'var(--ok)'})}}>
-                  {attToday.includes(p.id) ? '✓ Atendido hoy' : '+ Atendí hoy'}
-                </button>
-                <span style={{color:'var(--grey)'}}>›</span>
-              </div>
-            </div>
-          ))}
-          {!filtered.length && !loadErr && <p style={{color:'var(--grey)'}}>No hay pacientes aún. Se crean al registrarse con su correo.</p>}
-          </>)}
-        </>
-      ) : (
-        <>
-          <button className="btn-ol" onClick={()=>guard(closePatient)} style={{marginBottom:18}}>← Pacientes</button>
-          <h2>{selPt.name}</h2>
-          <p style={{color:'var(--grey)',fontSize:'.85rem',marginBottom:20}}>{selPt.diagnosis}</p>
-
+        <div className="foot"><div><nav className="nav" aria-label="Principal">
+          {[['hoy','home','Hoy'],['agenda','cal','Agenda'],['pacientes','users','Pacientes']].map(([k,i,l])=><button key={k} aria-current={view===k?'page':undefined} onClick={()=>ir(k)}><Icon n={i} />{l}</button>)}
+        </nav></div></div>
+      </>) : sesionAbierta ? (
+        <SesionRapida d={newSession} set={setNewSession} nombre={selPt.name} numero={sessions.length+1} anterior={sessions[0]} saving={savingSession} onSave={addSession}
+          onClose={()=>{ const dej=()=>newSession.deHoy&&view==='hoy'?closePatient():setNewSession(null); (newSession.pain!=null||newSession.tec.length||newSession.notes.trim())?setLeaving({go:dej}):dej(); }} />
+      ) : (<>
+        <div style={{display:'flex',alignItems:'center',gap:6,padding:'10px 0',marginLeft:-10}}>
+          <button className="ib" aria-label="Volver" onClick={()=>guard(closePatient)}><Icon n="back" /></button>
+          <div style={{flex:1,minWidth:0}}><h1 style={{fontSize:22}}>{selPt.name}</h1><span className="mut sm">{selPt.diagnosis}</span></div>
+          {wa && <a className="btn-ol" href={wa} target="_blank" rel="noreferrer"><Icon n="msg" size={18} />WhatsApp</a>}
+        </div>
           {ficha==='cargando' && <p style={{color:'var(--grey)'}}>Cargando ficha…</p>}
           {ficha==='error' && (
             <div className="card" style={{borderColor:'var(--danger)'}}>
-              <p style={{fontSize:'.85rem',marginBottom:10}}>No se pudo cargar la ficha completa. Para no pisar datos, no se puede editar hasta que cargue.</p>
+              <p style={{fontSize:'.9rem',marginBottom:10}}>No se pudo cargar la ficha completa. Para no pisar datos, no se puede editar hasta que cargue.</p>
               <button className="btn" onClick={()=>openPatient(selPt)}>Reintentar</button>
             </div>
           )}
-          {ficha==='ok' && <>
 
-          <div className="card" style={{marginBottom:16}}>
-            <h3 style={{fontSize:'.75rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)',marginBottom:12}}>
-              📋 Historia clínica y evaluación
-            </h3>
+        {ficha==='ok' && <>
+          <div className="tabs" style={{marginBottom:18}}>{[['resumen','Resumen'],['evaluacion','Evaluación'],['sesiones','Sesiones'],['ejercicios','Ejercicios']].map(([k,l])=><button key={k} aria-pressed={tab===k} onClick={()=>{setTab(k);window.scrollTo(0,0);}}>{l}</button>)}</div>
 
-            <details open style={{marginBottom:14}}>
-              <summary style={{cursor:'pointer',fontWeight:600,fontSize:'.85rem'}}>
-                Anamnesis del paciente {selPt.anamnesis
-                  ? <span style={{color:'var(--ok)',fontSize:'.72rem'}}>· ✓ completada</span>
-                  : <span style={{color:'var(--danger)',fontSize:'.72rem'}}>· pendiente</span>}
-              </summary>
+          {tab==='resumen' && <div className="stack entra">
+            <section className="card">
+              <span className="mut">Dolor</span>
+              {dolorSerie.length ? <>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-end',marginBottom:10}}>
+                  <p style={{fontSize:44,lineHeight:1,fontWeight:300}}>{dolorSerie[dolorSerie.length-1]}<span style={{fontSize:18}}>/10</span></p>
+                  {dolorSerie[0]>dolorSerie[dolorSerie.length-1] && <b style={{color:'var(--ok)'}}>Bajó {dolorSerie[0]-dolorSerie[dolorSerie.length-1]} {dolorSerie[0]-dolorSerie[dolorSerie.length-1]===1?'punto':'puntos'}</b>}
+                </div>
+                <PainChart values={dolorSerie} /><span className="mut xs">Por sesión, de la primera a la última</span>
+              </> : <p style={{marginTop:4}}>{evalData.pain!=null?`${evalData.pain}/10 en la evaluación. `:''}La evolución aparece al registrar sesiones.</p>}
+            </section>
+            <section className="card">
+              <div style={{display:'flex',justifyContent:'space-between',marginBottom:10}}><b>Ciclo de tratamiento</b><span>{sessions.length}{selPt.plan_sessions?` de ${selPt.plan_sessions}`:''} sesiones</span></div>
+              {selPt.plan_sessions>0 ? <div className="bar"><div style={{width:`${Math.min(100,sessions.length/selPt.plan_sessions*100)}%`}} /></div> : <button className="btn-ol" onClick={()=>setTab('sesiones')}>Definir cuántas sesiones</button>}
+            </section>
+            {sessions[0] && <section><b>Última sesión · {diaTexto(sessions[0].date,{day:'numeric',month:'short'})}</b><p className="mut" style={{whiteSpace:'pre-wrap'}}>{[(sessions[0].techniques||[]).join(', '),sessions[0].notes].filter(Boolean).join('. ')||'Sin nota.'}</p></section>}
+            {dxData.goals && <section><b>Objetivos</b><p className="mut" style={{whiteSpace:'pre-wrap'}}>{dxData.goals}</p></section>}
+            <section><details className="acc" open={!sessions.length}><summary>Lo que contó el paciente<Icon n="down" size={18} /></summary>
               {selPt.anamnesis ? (
                 <div style={{marginTop:10,display:'flex',flexDirection:'column',gap:8}}>
                   {AN_FIELDS.map(([k,label]) => (
                     <div key={k}>
-                      <p style={{fontSize:'.66rem',color:'var(--grey)',textTransform:'uppercase',letterSpacing:'.05em'}}>{label}</p>
-                      <p style={{fontSize:'.85rem'}}>{selPt.anamnesis[k] ? selPt.anamnesis[k] : <span style={{color:'var(--grey)'}}>—</span>}</p>
+                      <p style={{fontSize:'.82rem',color:'var(--grey)',textTransform:'uppercase',letterSpacing:'.05em'}}>{label}</p>
+                      <p style={{fontSize:'.9rem'}}>{selPt.anamnesis[k] ? selPt.anamnesis[k] : <span style={{color:'var(--grey)'}}>—</span>}</p>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p style={{marginTop:8,fontSize:'.8rem',color:'var(--grey)'}}>
+                <p style={{marginTop:8,fontSize:'.9rem',color:'var(--grey)'}}>
                   El paciente aún no completó su anamnesis (la llena desde su panel → Historia clínica).
                 </p>
               )}
-            </details>
+            </details></section>
+            <button className="btn-ol" onClick={()=>setCita({date:hoy(),time:'',fisio_id:user.id,patient_id:selPt.id,patient_name:selPt.name})}><Icon n="cal" size={18} />Agendar próxima cita</button>
+          </div>}
 
-            <div style={{background:'var(--adim)',border:'1px solid var(--border)',borderRadius:10,padding:'10px 12px',marginBottom:12}}>
-              <p style={{fontSize:'.7rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',marginBottom:8}}>🎤 Reporte por voz</p>
+          {tab==='evaluacion' && <div className="entra">
+            <div style={{background:'var(--adim)',border:'1px solid var(--border)',borderRadius:4,padding:'14px',marginBottom:12}}>
+              <p style={{fontSize:'.82rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',marginBottom:8}}>Reporte por voz</p>
               <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:8}}>
-                <button className="btn-ol" onClick={toggleRecording} style={recording?{color:'var(--danger)',borderColor:'var(--danger)'}:{}}>{recording?'⏹ Detener':'🎤 Dictar'}</button>
-                <button className="btn" onClick={parseVoice} disabled={parsing||!voiceText.trim()}>{parsing?'Analizando…':'✨ Rellenar con IA'}</button>
+                <button className="btn-ol" onClick={toggleRecording} style={recording?{color:'var(--danger)',borderColor:'var(--danger)'}:{}}>{recording?'Detener':'Dictar'}</button>
+                <button className="btn" onClick={parseVoice} disabled={parsing||!voiceText.trim()}>{parsing?'Analizando…':'Rellenar con IA'}</button>
               </div>
               <textarea rows={3} placeholder="Dicta o escribe aquí el reporte de la evaluación; la IA llenará los campos de abajo (revísalos antes de guardar)…" value={voiceText} onChange={e=>setVoiceText(e.target.value)} />
             </div>
 
-            {EVAL_SECTIONS.map(sec => (
-              <div key={sec.title} style={{marginBottom:6}}>
-                <p style={{fontSize:'.7rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',margin:'10px 0 8px'}}>{sec.title}</p>
+
+            {EVAL_SECTIONS.map((sec,i) => (
+              <details className="acc" key={sec.title} open={i===0}><summary>{sec.title}<Icon n="down" size={18} /></summary>
+                <div style={{paddingBottom:12}}>
                 {sec.fields.map(f => (
                   <div key={f.k} style={{marginBottom:10}}>
-                    <label style={{fontSize:'.75rem',color:'var(--grey)'}}>
+                    <label style={{fontSize:'.9rem',color:'var(--grey)'}}>
                       {f.label}{f.type==='range' && <> · <strong style={{color:'var(--white)'}}>{evalData[f.k]==null?'sin registrar':`${evalData[f.k]}/10`}</strong></>}
                     </label>
                     {f.type==='range' && (
@@ -918,7 +826,7 @@ export default function Fisio() {
                           const on = arr.includes(o);
                           return (
                             <button key={o} type="button" onClick={()=>setEvalData({...evalData,[f.k]: on ? arr.filter(x=>x!==o) : [...arr,o]})}
-                              style={{padding:'5px 10px',borderRadius:14,fontSize:'.72rem',cursor:'pointer',
+                              style={{padding:'10px 13px',borderRadius:2,fontSize:'.82rem',cursor:'pointer',
                                 border:'1px solid '+(on?'var(--accent)':'var(--dim)'),background:on?'var(--accent)':'none',color:on?'#1a1a1a':'var(--grey)'}}>{o}</button>
                           );
                         })}
@@ -926,37 +834,47 @@ export default function Fisio() {
                     )}
                   </div>
                 ))}
+                </div>
+              </details>
+            ))}
+            <details className="acc" open><summary>Diagnóstico, pronóstico y plan<Icon n="down" size={18} /></summary>
+            {DX_FIELDS.map(([k,label]) => (
+              <div key={k} style={{marginBottom:8}}>
+                <label style={{fontSize:'.82rem',color:'var(--grey)'}}>{label}</label>
+                <textarea rows={2} value={dxData[k]||''} onChange={e=>setDxData({...dxData,[k]:e.target.value})} />
               </div>
             ))}
+
+            </details>
             <div style={{margin:'12px 0'}}>
               <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8,marginBottom:8}}>
-                <p style={{fontSize:'.7rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)'}}>Pruebas especiales</p>
-                <button className="btn-ol" style={{padding:'6px 12px',fontSize:'.72rem'}} onClick={suggestTests} disabled={suggesting}>{suggesting?'Buscando…':'🔎 Sugerir pruebas (IA)'}</button>
+                <p style={{fontSize:'.82rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)'}}>Pruebas especiales</p>
+                <button className="btn-ol" style={{padding:'9px 14px',fontSize:'.82rem'}} onClick={suggestTests} disabled={suggesting}>{suggesting?'Buscando…':'Sugerir pruebas (IA)'}</button>
               </div>
               {(() => {
                 const sts = Array.isArray(evalData.special_tests) ? evalData.special_tests : [];
-                if (!sts.length) return <p style={{fontSize:'.74rem',color:'var(--grey)'}}>Pulsa “Sugerir pruebas (IA)” y la IA propondrá, según el diagnóstico, las pruebas para corroborar o descartar. Luego marca el resultado de cada una.</p>;
+                if (!sts.length) return <p style={{fontSize:'.9rem',color:'var(--grey)'}}>Pulsa “Sugerir pruebas (IA)” y la IA propondrá, según el diagnóstico, las pruebas para corroborar o descartar. Luego marca el resultado de cada una.</p>;
                 const byHyp = {};
                 sts.forEach((t,i)=>{ (byHyp[t.hypothesis||'Otras'] = byHyp[t.hypothesis||'Otras']||[]).push({...t,_i:i}); });
                 return Object.entries(byHyp).map(([hyp,tests])=>(
                   <div key={hyp} style={{marginBottom:10}}>
-                    <p style={{fontSize:'.74rem',fontWeight:600,marginBottom:6}}>{hyp}</p>
+                    <p style={{fontSize:'.9rem',fontWeight:600,marginBottom:6}}>{hyp}</p>
                     {tests.map(t=>(
-                      <div key={t._i} style={{background:'var(--adim)',border:'1px solid var(--border)',borderRadius:9,padding:'8px 10px',marginBottom:6}}>
+                      <div key={t._i} style={{background:'var(--adim)',border:'1px solid var(--border)',borderRadius:2,padding:'8px 10px',marginBottom:6}}>
                         <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:8}}>
                           <div style={{minWidth:0}}>
-                            <strong style={{fontSize:'.8rem'}}>{t.name}</strong>
-                            {t.assesses && <p style={{fontSize:'.68rem',color:'var(--grey)'}}>{t.assesses}</p>}
-                            {t.positive && <p style={{fontSize:'.66rem',color:'var(--grey)'}}>➜ {t.positive}</p>}
+                            <strong style={{fontSize:'.9rem'}}>{t.name}</strong>
+                            {t.assesses && <p style={{fontSize:'.82rem',color:'var(--grey)'}}>{t.assesses}</p>}
+                            {t.positive && <p style={{fontSize:'.82rem',color:'var(--grey)'}}>➜ {t.positive}</p>}
                           </div>
-                          <button onClick={()=>removeTest(t._i)} style={{background:'none',border:'none',color:'var(--grey)',fontSize:'.85rem',flexShrink:0}}>✕</button>
+                          <button onClick={()=>removeTest(t._i)} style={{background:'none',border:'none',color:'var(--grey)',fontSize:'.9rem',flexShrink:0}}>✕</button>
                         </div>
                         <div style={{display:'flex',gap:6,marginTop:6,flexWrap:'wrap'}}>
                           {['Positiva','Negativa','No realizada'].map(res=>{
                             const on = t.result===res;
                             const col = res==='Positiva'?'var(--danger)':res==='Negativa'?'var(--ok)':'var(--grey)';
                             return <button key={res} type="button" onClick={()=>setTestResult(t._i,res)}
-                              style={{padding:'4px 10px',borderRadius:14,fontSize:'.7rem',cursor:'pointer',border:'1px solid '+(on?col:'var(--dim)'),background:on?col:'none',color:on?'#1a1a1a':'var(--grey)'}}>{res}</button>;
+                              style={{padding:'10px 13px',borderRadius:2,fontSize:'.82rem',cursor:'pointer',border:'1px solid '+(on?col:'var(--dim)'),background:on?col:'none',color:on?'var(--s0)':'var(--grey)'}}>{res}</button>;
                           })}
                         </div>
                       </div>
@@ -966,55 +884,43 @@ export default function Fisio() {
               })()}
             </div>
             <div style={{marginBottom:8}}>
-              <label style={{fontSize:'.72rem',color:'var(--grey)'}}>Notas y observaciones</label>
+              <label style={{fontSize:'.82rem',color:'var(--grey)'}}>Notas y observaciones</label>
               <textarea rows={2} value={evalData.notes||''} onChange={e=>setEvalData({...evalData,notes:e.target.value})} />
             </div>
 
-            <p style={{fontSize:'.7rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',margin:'12px 0 8px'}}>Diagnóstico, pronóstico y plan</p>
-            {DX_FIELDS.map(([k,label]) => (
-              <div key={k} style={{marginBottom:8}}>
-                <label style={{fontSize:'.72rem',color:'var(--grey)'}}>{label}</label>
-                <textarea rows={2} value={dxData[k]||''} onChange={e=>setDxData({...dxData,[k]:e.target.value})} />
-              </div>
-            ))}
-
-            <button className="btn" onClick={saveEvaluation} disabled={savingEval} style={{marginTop:6}}>
-              {savingEval ? 'Guardando…' : '💾 Guardar evaluación'}
-            </button>
 
             {historyDays.length>0 && (
               <details style={{marginTop:16,borderTop:'1px solid var(--border)',paddingTop:12}}>
-                <summary style={{cursor:'pointer',fontWeight:600,fontSize:'.85rem'}}>🕘 Historial de evaluaciones ({historyDays.length})</summary>
+                <summary style={{cursor:'pointer',fontWeight:600,fontSize:'.9rem'}}>Historial de evaluaciones ({historyDays.length})</summary>
                 {historyDays.map(h => {
                   const e = h.eval_data || {}, d = h.diagnosis || {};
                   return (
                     <details key={h.id} style={{borderTop:'1px solid var(--border)',padding:'10px 0',marginTop:8}}>
-                      <summary style={{cursor:'pointer',fontSize:'.82rem',lineHeight:1.6}}>
+                      <summary style={{cursor:'pointer',fontSize:'.9rem',lineHeight:1.6}}>
                         <strong>{fechaCorta(h.recorded_at)}</strong>{team[h.fisio_id] ? ` · ${team[h.fisio_id]}` : ''}
                         <span style={{display:'block',color:'var(--grey)'}}>Dolor {e.pain==null?'—':`${e.pain}/10`} · Fuerza {e.strength?`${parseInt(e.strength)}/5`:'—'} · Movilidad {e.rom?`${ROM_PCT[e.rom]}%`:'—'}</span>
                       </summary>
-                      <p style={{fontSize:'.8rem',color:'var(--grey)',whiteSpace:'pre-wrap',marginTop:8}}>{evalLines(e, d).join('\n') || 'Sin datos'}</p>
+                      <p style={{fontSize:'.9rem',color:'var(--grey)',whiteSpace:'pre-wrap',marginTop:8}}>{evalLines(e, d).join('\n') || 'Sin datos'}</p>
                     </details>
                   );
                 })}
               </details>
             )}
-          </div>
 
           <div className="card" style={{marginBottom:16}}>
             <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8,marginBottom:report?12:0}}>
-              <h3 style={{fontSize:'.75rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)'}}>📄 Informe de evaluación</h3>
-              <button className="btn-ol" style={{padding:'6px 12px',fontSize:'.72rem'}} onClick={generateReport} disabled={genReport}>{genReport?'Generando…':'✨ Generar informe (IA)'}</button>
+              <h3 style={{fontSize:'.9rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)'}}>Informe de evaluación</h3>
+              <button className="btn-ol" style={{padding:'9px 14px',fontSize:'.82rem'}} onClick={generateReport} disabled={genReport}>{genReport?'Generando…':'Generar informe (IA)'}</button>
             </div>
-            {!report && <p style={{fontSize:'.75rem',color:'var(--grey)'}}>Genera con IA el resumen, pronóstico, objetivos y riesgos — en versión para el paciente y versión clínica, con gráficos y descarga en PDF. Guarda la evaluación antes para incluir todos los datos.</p>}
+            {!report && <p style={{fontSize:'.9rem',color:'var(--grey)'}}>Genera con IA el resumen, pronóstico, objetivos y riesgos — en versión para el paciente y versión clínica, con gráficos y descarga en PDF. Guarda la evaluación antes para incluir todos los datos.</p>}
             {report && (<>
               <div style={{display:'flex',gap:8,marginBottom:12,flexWrap:'wrap',alignItems:'center'}}>
-                {[['patient','🧑 Paciente'],['clinico','🩺 Clínico']].map(([k,l])=>(
-                  <button key={k} onClick={()=>setReportVer(k)} style={{padding:'7px 14px',borderRadius:9,fontSize:'.78rem',fontWeight:600,background:reportVer===k?'var(--accent)':'none',color:reportVer===k?'#1a1a1a':'var(--grey)',border:reportVer===k?'none':'1px solid var(--dim)'}}>{l}</button>
+                {[['patient','Paciente'],['clinico','Clínico']].map(([k,l])=>(
+                  <button key={k} onClick={()=>setReportVer(k)} style={{padding:'9px 14px',borderRadius:2,fontSize:'.9rem',fontWeight:600,background:reportVer===k?'var(--accent)':'none',color:reportVer===k?'#1a1a1a':'var(--grey)',border:reportVer===k?'none':'1px solid var(--dim)'}}>{l}</button>
                 ))}
                 <div style={{marginLeft:'auto',display:'flex',gap:8}}>
-                  <button className="btn" style={{padding:'7px 14px',fontSize:'.76rem'}} onClick={downloadPdf} disabled={pdfing}>{pdfing?'Generando…':'⬇ Descargar PDF'}</button>
-                  <button className="btn-ol" style={{padding:'7px 12px',fontSize:'.76rem'}} onClick={()=>setReport(null)}>Cerrar</button>
+                  <button className="btn" style={{padding:'9px 14px',fontSize:'.9rem'}} onClick={downloadPdf} disabled={pdfing}>{pdfing?'Generando…':'Descargar PDF'}</button>
+                  <button className="btn-ol" style={{padding:'9px 14px',fontSize:'.9rem'}} onClick={()=>setReport(null)}>Cerrar</button>
                 </div>
               </div>
               <div ref={reportRef} style={{background:'#fff',color:'#1a1a1a',borderRadius:12,padding:'26px',fontFamily:'system-ui,-apple-system,sans-serif'}}>
@@ -1041,7 +947,7 @@ export default function Fisio() {
                       </div>
                     </div>
                     {(dxData.diagnosis||selPt.diagnosis) && <div style={{marginBottom:16}}><span style={{fontSize:'.66rem',textTransform:'uppercase',letterSpacing:'.08em',color:'#888'}}>Diagnóstico</span><div style={{fontSize:'.95rem',fontWeight:600}}>{dxData.diagnosis||selPt.diagnosis}</div></div>}
-                    {hasStats && <div style={{display:'flex',gap:16,flexWrap:'wrap',background:'#f6f6f6',borderRadius:10,padding:'14px 16px',marginBottom:18}}>
+                    {hasStats && <div style={{display:'flex',gap:16,flexWrap:'wrap',background:'#f6f6f6',borderRadius:2,padding:'14px 16px',marginBottom:18}}>
                       {painV!==null && <StatBar label="Dolor (EVA)" display={painV+'/10'} pct={painV*10} color={painColor} />}
                       {strengthV!==null && <StatBar label="Fuerza" display={strengthV+'/5'} pct={strengthV*20} color="#3b82f6" />}
                       {romV!==null && <StatBar label="Rango de movimiento" display={romV+'%'} pct={romV} color="#30a46c" />}
@@ -1061,18 +967,11 @@ export default function Fisio() {
             </>)}
           </div>
 
-          <div className="card" style={{marginBottom:16}}>
-            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
-              <h3 style={{fontSize:'.75rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)'}}>
-                📝 Sesiones clínicas ({sessions.length})
-              </h3>
-              <button className="btn-ol" style={{padding:'6px 12px',fontSize:'.72rem'}}
-                onClick={()=>setNewSession(newSession?null:{date:hoy(),title:'',notes:'',progress:''})}>
-                {newSession?'Cancelar':'➕ Nueva sesión'}
-              </button>
-            </div>
 
-            <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12,fontSize:'.8rem',flexWrap:'wrap'}}>
+          </div>}
+
+          {tab==='sesiones' && <div className="entra">
+            <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:12,fontSize:'.9rem',flexWrap:'wrap'}}>
               <span style={{color:'var(--grey)'}}>Ciclo planificado:</span>
               <input type="number" min="0" placeholder="—" value={selPt.plan_sessions ?? ''}
                 onChange={e=>setSelPt({...selPt, plan_sessions: e.target.value===''?null:Math.max(0,parseInt(e.target.value)||0)})}
@@ -1080,58 +979,41 @@ export default function Fisio() {
               <span style={{color:'var(--grey)'}}>sesiones · {sessions.length} realizadas{selPt.plan_sessions?` · faltan ${Math.max(0, selPt.plan_sessions - sessions.length)}`:''}</span>
             </div>
 
-            {newSession && (
-              <div style={{background:'var(--adim)',border:'1px solid var(--border)',borderRadius:10,padding:'12px',marginBottom:12,display:'flex',flexDirection:'column',gap:8}}>
-                <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-                  <input type="date" value={newSession.date} onChange={e=>setNewSession({...newSession,date:e.target.value})} style={{flex:1,minWidth:140}} />
-                  <input placeholder="Título (ej. Sesión 3 — terapia manual)" value={newSession.title} onChange={e=>setNewSession({...newSession,title:e.target.value})} style={{flex:2,minWidth:180}} />
-                </div>
-                <label style={{fontSize:'.72rem',color:'var(--grey)'}}>Notas de la sesión (puedes dictarlas 🎤)</label>
-                <VoiceInput value={newSession.notes} onChange={v=>setNewSession({...newSession,notes:v})} placeholder="Qué se trabajó hoy, hallazgos, respuesta del paciente…" rows={4} />
-                <label style={{fontSize:'.72rem',color:'var(--grey)'}}>Progreso / evolución (puedes dictarlo 🎤)</label>
-                <VoiceInput value={newSession.progress} onChange={v=>setNewSession({...newSession,progress:v})} placeholder="Cambios respecto a la sesión anterior…" rows={2} />
-                <div style={{display:'flex',gap:8}}>
-                  <button className="btn" onClick={addSession} disabled={savingSession}>{savingSession?'Guardando…':'Guardar sesión'}</button>
-                  <button className="btn-ol" onClick={()=>setNewSession(null)}>Cancelar</button>
-                </div>
-              </div>
-            )}
 
-            {sessions.map(s=>(
-              <div key={s.id} style={{padding:'10px 0',borderTop:'1px solid var(--border)'}}>
-                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-                  <strong style={{fontSize:'.85rem'}}>{s.title}</strong>
-                  <span style={{fontSize:'.7rem',color:'var(--grey)'}}>{s.date}</span>
-                </div>
-                {s.notes && <p style={{fontSize:'.8rem',color:'var(--grey)',marginTop:4,whiteSpace:'pre-wrap'}}>{s.notes}</p>}
-                {s.progress && <p style={{fontSize:'.78rem',marginTop:4}}><span style={{color:'var(--ok)'}}>Progreso:</span> {s.progress}</p>}
+            {sessions.map(x => (
+              <div key={x.id} style={{borderTop:'1px solid var(--ln)',padding:'14px 0'}}>
+                <div style={{display:'flex',justifyContent:'space-between',gap:10}}><b>{x.title} · {diaTexto(x.date,{day:'numeric',month:'short',year:'numeric'})}</b>{x.pain!=null && <span>Dolor {x.pain}/10</span>}</div>
+                {x.techniques?.length>0 && <p>{x.techniques.join(', ')}</p>}
+                {x.notes && <p className="mut" style={{whiteSpace:'pre-wrap'}}>{x.notes}</p>}
+                {x.progress && <p className="mut">Progreso: {x.progress}</p>}
+                {team[x.fisio_id] && <span className="mut xs">{team[x.fisio_id]}</span>}
               </div>
             ))}
-            {!sessions.length && !newSession && <p style={{fontSize:'.8rem',color:'var(--grey)'}}>Sin sesiones registradas. Usa "➕ Nueva sesión".</p>}
-          </div>
+            {!sessions.length && <p className="mut">Aún no hay sesiones registradas.</p>}
+          </div>}
 
+          {tab==='ejercicios' && <div className="entra">
           <div className="card" style={{marginBottom:16}}>
-            <h3 style={{fontSize:'.75rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)',marginBottom:12}}>
+            <h3 style={{fontSize:'.9rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)',marginBottom:12}}>
               Ejercicios asignados ({assigned.length})
             </h3>
             <div style={{display:'flex',flexWrap:'wrap',gap:6,marginBottom:14}}>
               {assigned.map((ex,i) => (
                 <span key={i} style={{display:'inline-flex',alignItems:'center',gap:6,background:'var(--adim)',
-                  border:'1px solid var(--border)',borderRadius:16,padding:'4px 8px 4px 12px',fontSize:'.72rem'}}>
+                  border:'1px solid var(--border)',borderRadius:2,padding:'4px 8px 4px 12px',fontSize:'.82rem'}}>
                   {ex.name}
                   <button onClick={()=>setAssigned(a=>a.filter((_,j)=>j!==i))}
                     style={{background:'none',border:'none',color:'var(--grey)'}}>✕</button>
                 </span>
               ))}
-              {!assigned.length && <span style={{color:'var(--grey)',fontSize:'.8rem'}}>Ninguno — selecciona abajo</span>}
+              {!assigned.length && <span style={{color:'var(--grey)',fontSize:'.9rem'}}>Ninguno — selecciona abajo</span>}
             </div>
             <select value={freq} onChange={e=>setFreq(e.target.value)} style={{marginBottom:12,maxWidth:220}}>
               {['Diario','3x/semana','4x/semana','5x/semana'].map(x=><option key={x}>{x}</option>)}
             </select>
             <div style={{display:'flex',gap:10,flexWrap:'wrap'}}>
-              <button className="btn" onClick={saveAssignment} disabled={saving}>{saving?'Guardando…':'💾 Guardar cambios'}</button>
               {!confirmClear ? (
-                <button className="btn-ol" style={{color:'var(--danger)',borderColor:'var(--danger)'}} onClick={()=>setConfirmClear(true)}>🗑 Quitar asignación</button>
+                <button className="btn-ol" style={{color:'var(--danger)',borderColor:'var(--danger)'}} onClick={()=>setConfirmClear(true)}>Quitar asignación</button>
               ) : (
                 <>
                   <button className="btn-ol" style={{color:'var(--danger)',borderColor:'var(--danger)'}} onClick={clearAssignment}>¿Seguro? Sí, quitar</button>
@@ -1142,22 +1024,22 @@ export default function Fisio() {
           </div>
 
           <div className="card" style={{marginBottom:16}}>
-            <h3 style={{fontSize:'.75rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)',marginBottom:12}}>
+            <h3 style={{fontSize:'.9rem',letterSpacing:'.15em',textTransform:'uppercase',color:'var(--grey)',marginBottom:12}}>
               Programa semanal
             </h3>
             {weekAssign ? (
-              <p style={{fontSize:'.85rem',marginBottom:12}}>
-                {weekPrograms[weekAssign.program_id]?.icon} <strong>{weekPrograms[weekAssign.program_id]?.name}</strong>
+              <p style={{fontSize:'.9rem',marginBottom:12}}>
+                <strong>{weekPrograms[weekAssign.program_id]?.name}</strong>
                 <span style={{color:'var(--grey)'}}> · desde {weekAssign.start_date}</span>
               </p>
             ) : (
-              <p style={{fontSize:'.8rem',color:'var(--grey)',marginBottom:12}}>Sin programa asignado</p>
+              <p style={{fontSize:'.9rem',color:'var(--grey)',marginBottom:12}}>Sin programa asignado</p>
             )}
             <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
               <select value={selProgram} onChange={e=>setSelProgram(e.target.value)} style={{maxWidth:260}}>
                 <option value="">Elegir programa…</option>
                 {Object.entries(weekPrograms).map(([id,p])=>(
-                  <option key={id} value={id}>{p.icon} {p.name} ({p.weeks.length} sem)</option>
+                  <option key={id} value={id}>{p.name} ({p.weeks.length} sem)</option>
                 ))}
               </select>
               <button className="btn" onClick={assignProgram}>{weekAssign?'Cambiar':'Asignar'}</button>
@@ -1168,7 +1050,7 @@ export default function Fisio() {
           <h3 style={{marginBottom:12}}>Biblioteca</h3>
           {sections.map(sec => (
             <details key={sec.id} className="card" style={{marginBottom:8}}>
-              <summary style={{cursor:'pointer',fontWeight:500}}>{sec.icon} {sec.name} ({(exercises[sec.id]||[]).length})</summary>
+              <summary style={{cursor:'pointer',fontWeight:500}}>{sec.name} ({(exercises[sec.id]||[]).length})</summary>
               <div style={{marginTop:12}}>
                 {[...(exercises[sec.id]||[]), ...customs.filter(ce=>ce.section_id===sec.id).map(ce=>({...ce, id: ce.id, custom:true}))].map(ex => {
                   const sel = assigned.some(a=>a.id===ex.id&&a.sectionId===sec.id);
@@ -1176,7 +1058,7 @@ export default function Fisio() {
                     <div key={ex.id} onClick={()=>toggleEx(ex,sec.id)}
                       style={{display:'flex',justifyContent:'space-between',padding:'10px 4px',cursor:'pointer',
                         borderTop:'1px solid var(--border)',color:sel?'var(--white)':'var(--grey)'}}>
-                      <span style={{fontSize:'.85rem'}}>{ex.name} <em style={{fontSize:'.72rem'}}>· {ex.sets}</em></span>
+                      <span style={{fontSize:'.9rem'}}>{ex.name} <em style={{fontSize:'.82rem'}}>· {ex.sets}</em></span>
                       <span>{sel?'✓':'+'}</span>
                     </div>
                   );
@@ -1184,9 +1066,61 @@ export default function Fisio() {
               </div>
             </details>
           ))}
-          </>}
-        </>
-      )}
+
+            <button className="btn-ol" style={{marginTop:10}} onClick={()=>setNewEx(newEx?null:{section_id:'hombro',name:'',doseType:'reps',series:3,reps:12,seconds:30,zone:'Fuerza',level:'Básico',intent:'',stepsTxt:''})}><Icon n="plus" size={18} />Crear ejercicio propio</button>
+          {newEx && (
+            <div className="card" style={{marginBottom:14,display:'flex',flexDirection:'column',gap:8}}>
+              <select value={newEx.section_id} onChange={e=>setNewEx({...newEx,section_id:e.target.value})}>
+                {sections.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <input placeholder="Nombre del ejercicio" value={newEx.name} onChange={e=>setNewEx({...newEx,name:e.target.value})} />
+
+              <div>
+                <p style={{fontSize:'.82rem',letterSpacing:'.1em',textTransform:'uppercase',color:'var(--grey)',marginBottom:6}}>Tipo de dosis</p>
+                <div style={{display:'flex',gap:8,marginBottom:8}}>
+                  {[['reps','Series × reps'],['timer','Temporizador']].map(([k,l])=>(
+                    <button key={k} type="button" onClick={()=>setNewEx({...newEx,doseType:k})}
+                      style={{flex:1,padding:'10px',borderRadius:2,fontSize:'.9rem',fontWeight:600,
+                        background:newEx.doseType===k?'var(--accent)':'none',color:newEx.doseType===k?'#1a1a1a':'var(--grey)',
+                        border:newEx.doseType===k?'none':'1px solid var(--dim)'}}>{l}</button>
+                  ))}
+                </div>
+                {newEx.doseType==='reps' ? (
+                  <div style={{display:'flex',gap:8,alignItems:'center'}}>
+                    <input type="number" min="1" placeholder="Series" value={newEx.series} onChange={e=>setNewEx({...newEx,series:e.target.value})} />
+                    <span style={{color:'var(--grey)'}}>×</span>
+                    <input type="number" min="1" placeholder="Reps" value={newEx.reps} onChange={e=>setNewEx({...newEx,reps:e.target.value})} />
+                    <span style={{color:'var(--grey)',fontSize:'.9rem'}}>reps</span>
+                  </div>
+                ) : (
+                  <div style={{display:'flex',gap:8,alignItems:'center'}}>
+                    <input type="number" min="1" placeholder="Series" value={newEx.series} onChange={e=>setNewEx({...newEx,series:e.target.value})} />
+                    <span style={{color:'var(--grey)'}}>×</span>
+                    <input type="number" min="1" placeholder="Segundos" value={newEx.seconds} onChange={e=>setNewEx({...newEx,seconds:e.target.value})} />
+                    <span style={{color:'var(--grey)',fontSize:'.9rem'}}>seg</span>
+                  </div>
+                )}
+                <p style={{fontSize:'.82rem',color:'var(--grey)',marginTop:6}}>Dosis: <strong style={{color:'var(--white)'}}>{buildDose(newEx)}</strong></p>
+              </div>
+
+              <input placeholder="Intención clínica" value={newEx.intent} onChange={e=>setNewEx({...newEx,intent:e.target.value})} />
+              <textarea placeholder="Pasos (uno por línea)" rows={3} value={newEx.stepsTxt} onChange={e=>setNewEx({...newEx,stepsTxt:e.target.value})} />
+              <div style={{display:'flex',gap:8}}>
+                <button className="btn" onClick={addCustomEx}>Guardar ejercicio</button>
+                <button className="btn-ol" onClick={()=>setNewEx(null)}>Cancelar</button>
+              </div>
+            </div>
+          )}
+
+          </div>}
+
+          <div className="foot"><div style={{padding:'12px 20px 16px'}}>
+            {tab==='evaluacion' ? <button className="cta" disabled={savingEval||!pending.includes('la evaluación')} onClick={saveEvaluation}>{savingEval?'Guardando…':pending.includes('la evaluación')?'Guardar evaluación':'Evaluación sin cambios'}</button>
+              : tab==='ejercicios' ? <button className="cta" disabled={saving||!pending.includes('los ejercicios')} onClick={saveAssignment}>{saving?'Guardando…':pending.includes('los ejercicios')?'Guardar ejercicios':'Ejercicios sin cambios'}</button>
+              : <button className="cta" onClick={()=>iniciarSesion(selPt)}>Registrar sesión</button>}
+          </div></div>
+        </>}
+      </>)}
     </main>
   );
 }

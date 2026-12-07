@@ -33,23 +33,23 @@ export default function Timer({ seconds, rounds = 1 }) {
   const pct = seconds ? (left / seconds) * 100 : 0;
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, background: 'var(--adim)',
-      border: '1px solid var(--border)', borderRadius: 10, padding: '10px 14px', margin: '4px 0 12px' }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, background: 'var(--adim)',
+      border: '1px solid var(--border)', borderRadius: 4, padding: '10px 14px', margin: '4px 0 12px' }}>
       <div style={{ fontSize: '1.6rem', fontWeight: 700, fontVariantNumeric: 'tabular-nums', minWidth: 78 }}>
         {done ? '¡Listo!' : `${mm}:${ss}`}
       </div>
       <div style={{ flex: 1 }}>
         {rounds > 1 && (
-          <div style={{ fontSize: '.68rem', color: 'var(--grey)', marginBottom: 4 }}>Ronda {round}/{rounds}</div>
+          <div style={{ fontSize: '.85rem', color: 'var(--grey)', marginBottom: 4 }}>Ronda {round}/{rounds}</div>
         )}
-        <div style={{ height: 5, background: '#111', borderRadius: 3 }}>
-          <div style={{ width: `${pct}%`, height: '100%', background: done ? 'var(--ok)' : 'var(--accent)', borderRadius: 3, transition: 'width .3s linear' }} />
+        <div style={{ height: 5, background: 'var(--s3)', borderRadius: 3 }}>
+          <div style={{ width: `${pct}%`, height: '100%', background: done ? 'var(--ok)' : 'var(--ac)', borderRadius: 3, transition: 'width .3s linear' }} />
         </div>
       </div>
-      <button className="btn" style={{ padding: '8px 14px', fontSize: '.75rem' }} onClick={toggle}>
-        {done ? '↻ Repetir' : running ? '⏸ Pausa' : '▶ Iniciar'}
+      <button className="btn" style={{ padding: '8px 14px', fontSize: '.85rem' }} onClick={toggle}>
+        {done ? 'Repetir' : running ? 'Pausa' : 'Iniciar'}
       </button>
-      <button className="btn-ol" style={{ padding: '8px 12px', fontSize: '.75rem' }} onClick={reset}>Reiniciar</button>
+      <button className="btn-ol" style={{ padding: '8px 12px', fontSize: '.85rem' }} onClick={reset}>Reiniciar</button>
     </div>
   );
 }

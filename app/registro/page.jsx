@@ -53,10 +53,10 @@ export default function Registro() {
         <input placeholder="Teléfono" value={f.phone} onChange={set('phone')} maxLength={20} />
         <input type="email" placeholder="correo@ejemplo.com" value={f.email} onChange={set('email')} required />
         <input type="password" placeholder="Contraseña (mín. 6)" value={f.pass} onChange={set('pass')} required />
-        {err && <p style={{color:'var(--danger)',fontSize:'.8rem'}}>{err}</p>}
+        {err && <p style={{color:'var(--danger)',fontSize:'.95rem'}}>{err}</p>}
         <button className="btn" disabled={loading}>{loading?'Creando…':'Registrarme'}</button>
       </form>
-      <p style={{textAlign:'center',marginTop:20,fontSize:'.82rem',color:'var(--grey)'}}>
+      <p style={{textAlign:'center',marginTop:20,fontSize:'.95rem',color:'var(--grey)'}}>
         <Link href="/" style={{color:'var(--white)'}}>← Volver al inicio de sesión</Link>
       </p>
     </main>

@@ -1,13 +1,14 @@
+import Logo from '@/components/Logo';
 export const metadata = { title: 'Política de Privacidad · Momentum' };
 
 export default function Privacidad() {
   return (
     <main style={{ maxWidth: 760, margin: '0 auto', padding: '48px 24px', lineHeight: 1.6 }}>
       <div className="logo" style={{ marginBottom: 8 }}>
-        <span className="w4">Mom</span><span className="w6">en</span><span className="w7">tum</span>
+        <Logo height={40} />
       </div>
       <h1 style={{ fontWeight: 700, marginBottom: 6 }}>Política de Privacidad</h1>
-      <p style={{ color: 'var(--grey)', fontSize: '.8rem', marginBottom: 28 }}>Última actualización: septiembre de 2026</p>
+      <p style={{ color: 'var(--grey)', fontSize:'.95rem', marginBottom: 28 }}>Última actualización: septiembre de 2026</p>
 
       <p style={{ marginBottom: 16 }}>Momentum es una aplicación para la gestión de tratamientos de fisioterapia. Esta política explica qué datos tratamos y cómo los protegemos.</p>
 
@@ -29,7 +30,7 @@ export default function Privacidad() {
       <h2 style={{ fontSize: '1.05rem', margin: '22px 0 8px' }}>6. Contacto</h2>
       <p style={{ marginBottom: 16 }}>Para cualquier consulta sobre privacidad: <strong>asdrubalb20@gmail.com</strong>.</p>
 
-      <p style={{ marginTop: 28, fontSize: '.85rem' }}><a href="/" style={{ color: 'var(--white)' }}>← Volver a Momentum</a></p>
+      <p style={{ marginTop: 28, fontSize:'.95rem' }}><a href="/" style={{ color: 'var(--white)' }}>← Volver a Momentum</a></p>
     </main>
   );
 }

@@ -1,4 +1,5 @@
 'use client';
+import Logo from '@/components/Logo';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
@@ -67,7 +68,7 @@ export default function Admin() {
     <main style={{ maxWidth: 900, margin: '0 auto', padding: '32px 20px' }}>
       <Toast msg={toast} />
       <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 28 }}>
-        <div className="logo"><span className="w4">Mom</span><span className="w6">en</span><span className="w7">tum</span></div>
+        <div className="logo"><Logo height={40} /></div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           <Notifications userId={user.id} />
           <button className="btn-ol" onClick={async () => { await supabase.auth.signOut(); router.push('/'); }}>Salir</button>
@@ -75,23 +76,23 @@ export default function Admin() {
       </header>
 
       <div className="card" style={{ marginBottom: 18 }}>
-        <strong>{profile.name}</strong> <span style={{ fontSize: '.65rem', color: 'var(--ok)', letterSpacing: '.1em' }}>ADMIN</span>
-        <p style={{ fontSize: '.75rem', color: 'var(--grey)' }}>{user.email} · Panel de administración de la clínica</p>
-        <a href="/fisio" style={{ display: 'inline-block', marginTop: 10, fontSize: '.85rem', color: 'var(--white)' }}>‹ Ir a mis pacientes</a>
+        <strong>{profile.name}</strong> <span style={{ fontSize:'.85rem', color: 'var(--ok)', letterSpacing: '.1em' }}>ADMIN</span>
+        <p style={{ fontSize:'.85rem', color: 'var(--grey)' }}>{user.email} · Panel de administración de la clínica</p>
+        <a href="/fisio" style={{ display: 'inline-block', marginTop: 10, fontSize:'.95rem', color: 'var(--white)' }}>‹ Ir a mis pacientes</a>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12, marginBottom: 24 }}>
         {tiles.map(([label, val]) => (
           <div key={label} className="card" style={{ textAlign: 'center' }}>
             <div style={{ fontSize: '1.9rem', fontWeight: 700 }}>{val}</div>
-            <div style={{ fontSize: '.62rem', color: 'var(--grey)', textTransform: 'uppercase', letterSpacing: '.1em' }}>{label}</div>
+            <div style={{ fontSize:'.85rem', color: 'var(--grey)', textTransform: 'uppercase', letterSpacing: '.1em' }}>{label}</div>
           </div>
         ))}
       </div>
 
       <h2 style={{ marginBottom: 12 }}>Fisioterapeutas</h2>
       <div className="card" style={{ marginBottom: 12 }}>
-        <p style={{ fontSize: '.82rem', color: 'var(--grey)', marginBottom: 10 }}>Para sumar a un fisio, crea un código y envíaselo. Sirve una sola vez y vence en 7 días.</p>
+        <p style={{ fontSize:'.95rem', color: 'var(--grey)', marginBottom: 10 }}>Para sumar a un fisio, crea un código y envíaselo. Sirve una sola vez y vence en 7 días.</p>
         {invite
           ? <p style={{ fontSize: '1.1rem', fontWeight: 700, letterSpacing: '.08em', userSelect: 'all' }}>{invite}</p>
           : <button className="btn" onClick={createInvite}>Crear código de invitación</button>}
@@ -99,7 +100,7 @@ export default function Admin() {
       {fisios.map(f => (
         <div key={f.id} className="card" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong>{f.name}</strong>
-          <span style={{ fontSize: '.78rem', color: 'var(--grey)' }}>
+          <span style={{ fontSize:'.95rem', color: 'var(--grey)' }}>
             {patients.filter(p => p.fisio_id === f.id).length} paciente(s)
           </span>
         </div>
@@ -111,7 +112,7 @@ export default function Admin() {
         <div key={p.id} className="card" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
             <strong>{p.name}</strong>
-            <p style={{ fontSize: '.75rem', color: 'var(--grey)' }}>{p.diagnosis} · fisio: {fisioName(p.fisio_id)}</p>
+            <p style={{ fontSize:'.85rem', color: 'var(--grey)' }}>{p.diagnosis} · fisio: {fisioName(p.fisio_id)}</p>
           </div>
           <select value={p.fisio_id || ''} onChange={e => reassign(p, e.target.value)} style={{ maxWidth: 200 }}>
             <option value="" disabled>Asignar fisio…</option>
@@ -123,7 +124,7 @@ export default function Admin() {
 
       <h2 style={{ margin: '24px 0 12px' }}>Próximas citas ({appts.length})</h2>
       {appts.map(a => (
-        <div key={a.id} className="card" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', fontSize: '.82rem' }}>
+        <div key={a.id} className="card" style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', fontSize:'.95rem' }}>
           <span>{a.date} {String(a.time).slice(0, 5)} — {a.patient_name || 'Sin ficha'}</span>
           <span style={{ color: 'var(--grey)' }}>fisio: {fisioName(a.fisio_id)}</span>
         </div>

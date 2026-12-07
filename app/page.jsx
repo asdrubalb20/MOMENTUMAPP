@@ -1,4 +1,5 @@
 'use client';
+import Logo from '@/components/Logo';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
@@ -23,19 +24,19 @@ export default function Login() {
   return (
     <main style={{maxWidth:420,margin:'0 auto',padding:'80px 24px'}}>
       <div className="logo" style={{textAlign:'center',marginBottom:6}}>
-        <span className="w4">Mom</span><span className="w6">en</span><span className="w7">tum</span>
+        <Logo height={40} />
       </div>
-      <p style={{textAlign:'center',fontSize:'.6rem',color:'#555',letterSpacing:'.15em',marginBottom:40}}>v3.0 · NEXT + SUPABASE</p>
+      <p className="mut" style={{textAlign:'center',margin:'10px 0 36px'}}>Centro de movimiento y fisioterapia</p>
       <form onSubmit={doLogin} style={{display:'flex',flexDirection:'column',gap:14}}>
         <input type="email" placeholder="correo@ejemplo.com" value={email} onChange={e=>setEmail(e.target.value)} required />
         <input type="password" placeholder="Contraseña" value={pass} onChange={e=>setPass(e.target.value)} required />
-        {err && <p style={{color:'var(--danger)',fontSize:'.8rem'}}>{err}</p>}
+        {err && <p style={{color:'var(--danger)',fontSize:'.95rem'}}>{err}</p>}
         <button className="btn" disabled={loading}>{loading ? 'Entrando…' : 'Iniciar sesión'}</button>
       </form>
-      <p style={{textAlign:'center',marginTop:16,fontSize:'.82rem'}}>
+      <p style={{textAlign:'center',marginTop:16,fontSize:'.95rem'}}>
         <Link href="/recuperar" style={{color:'var(--grey)'}}>¿Olvidaste tu contraseña?</Link>
       </p>
-      <p style={{textAlign:'center',marginTop:8,fontSize:'.82rem',color:'var(--grey)'}}>
+      <p style={{textAlign:'center',marginTop:8,fontSize:'.95rem',color:'var(--grey)'}}>
         ¿No tienes cuenta? <Link href="/registro" style={{color:'var(--white)'}}>Regístrate</Link>
       </p>
     </main>
